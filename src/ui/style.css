@@ -1,0 +1,1303 @@
+@font-face{font-family:Baloo2;src:url(/fonts/baloo2-700.woff2) format('woff2');font-weight:700;font-display:swap}
+@font-face{font-family:Baloo2;src:url(/fonts/baloo2-800.woff2) format('woff2');font-weight:800;font-display:swap}
+@font-face{font-family:NunitoL;src:url(/fonts/nunito-400.woff2) format('woff2');font-weight:400;font-display:swap}
+@font-face{font-family:NunitoL;src:url(/fonts/nunito-600.woff2) format('woff2');font-weight:600;font-display:swap}
+@font-face{font-family:NunitoL;src:url(/fonts/nunito-700.woff2) format('woff2');font-weight:700;font-display:swap}
+
+/* ============================================================
+   CELADON - The Long Ash
+   Interface skin: kiln-shed dark, celadon glaze accents,
+   ash-white type. No network fonts; system stacks only.
+   ============================================================ */
+
+:root{
+  /* Measured at runtime by Hud._measure and used by everything that
+     stacks up from the bottom of the screen. These are only the values
+     that hold before the first measurement — a sensible desktop bar and
+     belt, so nothing jumps on the first frame. */
+  --bar-h:64px;
+  --belt-h:78px;
+  --top-h:150px;
+  --gauge-b:0px;
+  --side-w:0px;
+  --side-l:0px;
+  --side-r:0px;
+  --vw:100vw;
+  /* the VISIBLE height, published by Hud._measure. On iOS 100vh is
+     taller than the screen, so nothing here uses vh for height. */
+  --vh:100vh;
+
+  /* Cream plates, cocoa ink. The panels cover more of the screen than
+     the pot does and they were a blue-black glass cockpit, which is the
+     single loudest thing arguing against a warm room behind them. */
+  --ash-0:#F0E1C8;
+  --ash-1:#FBF0DF;
+  --ash-2:#F4E7D2;
+  --ash-3:#EADCC2;
+  --ash-4:#D9BF98;
+  --line:#E2CDAA;
+  --ink:#4A3524;
+  /* Deep enough to clear 4.5:1 not just on a plate but on a plate with
+     a wash over it — a segmented track, a selected row, a selected tool
+     are all surfaces too, and the same ink measured 5.0 on one and 4.3
+     on the other. */
+  --ink-dim:#755C41;
+  /* Was #A08A6E, 2.93:1 on cream — under the floor for even large text,
+     and it was colouring the grade name, the shelf tiles and whole
+     sentences, not just bullets and keycaps. Darkened, and the content
+     sites moved up to --ink-dim. */
+  --ink-faint:#8A7053;
+
+  /* Two inks, not one. Cocoa is right ON a cream plate and invisible on
+     the room behind it — everything that floats over the 3D view needs
+     the opposite. Getting this wrong is what turned the stage title,
+     the coach and the tool bar into dark text on a dark workshop. */
+  --on-scene:#FBEFDC;
+  --on-scene-dim:#E3D0B4;
+  --scrim:#2a1f18;
+
+  /* Deepened, because the game is named after this colour and it has to
+     hold its own against cream instead of glowing on black. */
+  --celadon:#3F9C81;
+  --celadon-deep:#1F6B57;
+  --oxblood:#a8352c;
+  --tenmoku:#c98b3e;
+  --ember:#FF9E4A;
+  /* --ember glows; it does not read. #FF9E4A on the cream plate is
+     1.82:1, so the one warning that says you cannot afford to light the
+     kiln was invisible at 10px. This is the same fire, inked for paper. */
+  --ember-ink:#9E410C;
+  --ember-hot:#ffd9a0;
+  --cobalt:#5f86d8;
+
+  --ok:#3F9C81;
+  --warn:#C98A2E;
+  --bad:#C4503F;
+  /* --bad is 3.90:1 on cream: fine for the gauge fill and the cross
+     glyph, not for the words in a toast. */
+  --bad-ink:#9E3325;
+
+  /* Aliasing the display face onto --serif reaches all eighteen sites
+     that use it, including the two inline styles in main.js, without
+     editing any of them. */
+  /* Shipped with the game, not fetched. On Windows the whole rounded
+     system stack falls through to Candara, which is a humanist face and
+     not a rounded one — measured, not assumed. */
+  --display: Baloo2, NunitoL, ui-rounded, Candara, "Trebuchet MS", sans-serif;
+  --body: NunitoL, ui-rounded, Candara, "Segoe UI", sans-serif;
+  --serif: var(--display);
+  --sans: var(--display);
+  --mono: ui-monospace,"SF Mono","Cascadia Mono","Segoe UI Mono",Menlo,Consolas,monospace;
+
+  --pad: clamp(10px, 1.4vw, 20px);
+  --r: 16px;
+}
+
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{
+  height:100%;overflow:hidden;
+  /* The colour BEHIND the canvas, and it has to be the colour of the
+     room — not the cream of a paper interface.
+     Reported from an iPad: the screen flashes white in desktop mode and
+     black in mobile mode. Two colours, one fault, and the difference is
+     simply what you are looking at when a frame does not arrive. A frame
+     that never reached the canvas shows the PAGE, which was #F4E7D2,
+     near-white. A frame that reached it empty shows the SCENE clear
+     colour, which is 0x2b3a3a, near-black. Desktop mode lays the page
+     out at a width the canvas does not cover, so the page wins there;
+     mobile mode the canvas covers it, so the scene wins.
+     Matching them means a missed frame is at worst a dark frame the
+     colour of the shed, instead of a white one. */
+  background:#2b3a3a;
+  /* On a tablet every one of these is the browser taking a gesture the
+     game needs. Without touch-action a finger on the clay scrolls the
+     page instead of pulling the wall; without the rest, a press-and-hold
+     on the pot raises a selection menu over it.
+
+     This was taken out once, on a report that `none` here disables
+     panning inside every descendant scroller — the kiln schedule, the
+     codex, the gallery, the glaze shelf. It does not. Both engines stop
+     the ancestor walk at the scroller and put panning back:
+     WebKit's StyleAdjuster::computeUsedTouchAction resets to the
+     initial value at any element whose overflow is scroll or auto, and
+     Blink's AdjustTouchActionForElement does the same with a comment
+     saying so in as many words. The panels were always scrollable.
+     Putting it back, because removing it does do something: a pinch
+     starting on a HUD panel is then Safari's to zoom the page with,
+     which is the gesture conflict this line exists to prevent. */
+  touch-action:none;
+  overscroll-behavior:none;
+  -webkit-user-select:none;user-select:none;
+  -webkit-touch-callout:none;
+  -webkit-tap-highlight-color:transparent;
+}
+/* Restored. These went out with the WebGL skin block by accident, and
+   the damage was quiet: the canvas fell into normal flow, which pushed
+   #app to 804 px inside an 800 px window, so the page could scroll by
+   four pixels and the stacking context the HUD sits in was gone. */
+#app{position:fixed;inset:0;overflow:hidden;background:#2b3a3a}
+#gl{position:absolute;inset:0;display:block;width:100%;height:100%;touch-action:none}
+
+#hud{position:relative;z-index:2}
+
+/* ============================================================
+   ONE SLAB.
+   ============================================================
+   The interface used to be drawn twice: a WebGL layer underneath
+   painted every panel as a lit lump of clay, and the CSS below was only
+   its fallback. Two languages, and the lumps were the louder one — a
+   400 px panel of body text on a hand-formed slab is not a tablet, it
+   is a boulder, and next to the clean cream cards of the menu and the
+   overlays it read as a different game.
+   So the lumps are gone and there is one family left, the one the menu
+   already used: a cream slab, a hard ledge under it the thickness of
+   the slab, a hairline of light along the top edge, and a soft shadow
+   for the air beneath. Small controls take 18, panels 22, the big
+   overlay card 28 — one idea at three sizes.
+*/
+.slab, .panel, #tools, #coach, #hand{
+  background:var(--ash-1);
+  border:0;
+  box-shadow:0 4px 0 var(--ash-4), 0 14px 28px rgba(46,33,24,.20), inset 0 1px 0 #fff9;
+}
+
+.slab, .panel{ border-radius:22px; }
+.panel{
+  position:absolute;
+  padding:calc(var(--pad)*0.95);
+}
+.panel-h{
+  font:800 11px/1 var(--display);
+  letter-spacing:.16em;
+  color:var(--ink-dim);
+  text-transform:uppercase;
+  display:flex;align-items:center;gap:.5em;
+  margin-bottom:.85em;
+}
+.panel-h .glyph{color:var(--celadon-deep)}
+
+/* Carried by #context, #overlay and #commission. Deleting this by
+   accident does not look like a style bug — it looks like panels that
+   will not go away. */
+.hidden{display:none !important}
+
+/* ---------------- HUD frame ---------------- */
+/* visibility, not display. show() removed `hidden` and added `on` in the
+   same statement, so the .6s fade never ran and every panel in the game
+   popped in on one frame. visibility interpolates discretely but stays
+   `visible` throughout whenever either endpoint is, so it appears at once
+   on the way in and only latches off after the fade out. */
+#hud{position:absolute;inset:0;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .6s ease, visibility .6s}
+#hud.on{opacity:1;visibility:visible}
+#hud .panel, #hud nav, #hud button, #hud .clickable{pointer-events:auto}
+
+#hud-top{
+  position:absolute;top:0;left:0;right:0;
+  display:flex;justify-content:space-between;align-items:flex-start;
+  padding:var(--pad) calc(var(--pad)*1.4);
+  /* The room is lit high and cream. A dark bar across the top of it,
+     there so pale type could be read against a dark workshop, now reads
+     as letterboxing — so the scrim flips: light veil, cocoa ink. */
+  background:linear-gradient(180deg,rgba(251,240,223,.88) 0%,rgba(251,240,223,.60) 55%,rgba(251,240,223,0) 100%);
+}
+#stage-name{
+  font:400 clamp(20px,2.3vw,34px)/1 var(--serif);
+  letter-spacing:.14em;
+  color:var(--ink);font-weight:800;
+  text-shadow:0 1px 0 #fff8;
+}
+/* While a coach line is up it is saying the same thing as this, one
+   under the other, and two instructions competing is most of why the
+   screen felt busy. The live one wins. */
+#hud.coaching #stage-hint{opacity:0;transition:opacity .3s ease}
+#stage-hint{
+  margin-top:.6em;font:400 12.5px/1.6 var(--sans);
+  letter-spacing:.03em;color:var(--ink-dim);max-width:52ch;font-weight:600;
+  text-shadow:0 1px 0 #fff8;
+}
+#stage-hint b{color:var(--celadon-deep);font-weight:700}
+/* What the tool in your hand does. Sits under the stage hint, appears
+   only when a tool is selected, and is the one place in the game that
+   explains the difference between a rib and a needle. */
+#tool-tip{
+  display:none;margin-top:.5em;max-width:52ch;
+  font:600 12.5px/1.55 var(--sans);letter-spacing:.02em;
+  color:var(--celadon-deep);text-shadow:0 1px 0 #fff8;
+}
+#tool-tip.on{display:block}
+#ledger{display:flex;gap:1.6em;text-align:right}
+.led{display:flex;flex-direction:column;gap:.35em}
+.led-k{font:700 10px/1 var(--display);letter-spacing:.16em;color:var(--ink-dim)}
+.led-v{font:700 16px/1 var(--display);font-variant-numeric:tabular-nums;color:var(--celadon-deep);letter-spacing:.02em}
+
+/* ---------------- commission ---------------- */
+/* Under the header, wherever the header ends. Pinned at 19vh it was
+   fine until a tool description added a line to #hud-top, and then on a
+   wide short window the header simply grew down through the card:
+   measured 300x10px of overlap at 1600x720, with three pixels to spare
+   at 1366x768. */
+#commission{
+  left:calc(var(--pad)*1.4);
+  top:calc(var(--top-h) + var(--pad)*0.6);
+  width:min(340px,30vw);
+  /* The tool belt is not in this column, so it does not cost this
+     panel any height. Measured at 1280x720: the brief spans x 25-365
+     and the belt spans 500-780 — they do not overlap horizontally at
+     all, and neither does the coach line. Only the hint bar runs the
+     full width. Reserving --belt-h here was 78px held back for
+     something standing somewhere else, and it cost the brief with the
+     most conditions one of them: c14 has eight requirements, needs
+     468px, and was given 411 with 181px of screen going spare below.
+     Below 900px wide this panel is hidden entirely, so there is no
+     width at which the belt can reach it. */
+  max-height:calc(var(--vh) - var(--top-h) - var(--bar-h) - var(--pad)*3);
+  /* A column that gives way in a chosen order, instead of a scrollbar.
+     What the brief IS — the title, the shape it wants and the list of
+     numbers it will be judged against — is the part you have to be able
+     to read at a glance while your hands are on the clay. The client's
+     little speech is flavour. So everything load-bearing holds its size
+     and the quote is the only thing allowed to shrink, which means a
+     short window loses a line of prose rather than hiding the
+     requirements behind a scroll nobody notices on a tablet. */
+  display:flex;flex-direction:column;
+  overflow:hidden;
+}
+#com-title{font:400 18px/1.25 var(--serif);letter-spacing:.03em;margin-bottom:.15em}
+#com-from{font:400 11px/1 var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--celadon-deep);margin-bottom:.9em}
+#com-text{
+  font:400 12px/1.6 var(--serif);color:var(--ink-dim);font-style:italic;
+  margin:1em 0 0;padding-top:.9em;border-top:1px solid var(--line);
+  display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;
+  /* the one element that yields when the window is short */
+  flex:0 1 auto;min-height:0;
+  /* and when it is clipped it fades out instead of guillotining a word
+     halfway through, which is what made it look broken rather than
+     abridged */
+  mask-image:linear-gradient(to bottom,#000 62%,transparent 100%);
+  -webkit-mask-image:linear-gradient(to bottom,#000 62%,transparent 100%);
+}
+/* The brief holds its size; only the quote yields.
+   Making #commission a flex column and letting #com-text shrink was
+   half the job: every flex child shrinks by default, so the panel took
+   the overflow out of the requirement list as well. Measured on c14,
+   the brief with the most conditions — eight of them — at 1280x720:
+   469px of content into a 410px panel, and one requirement clipped
+   away under overflow:hidden with no way to reach it. The requirements
+   are the brief. Losing one is losing the job. */
+#com-reqs{list-style:none;display:flex;flex-direction:column;gap:.5em;flex:0 0 auto}
+#com-title, #com-from, #formview, #silho-key{flex:0 0 auto}
+#com-reqs li{
+  display:flex;gap:.6em;align-items:baseline;
+  font:400 11.5px/1.4 var(--sans);color:var(--ink-dim);letter-spacing:.02em;
+}
+#com-reqs li::before{content:"\25CB";color:var(--ink-faint);font-size:9px}
+#com-reqs li.met{color:var(--ink)}
+#com-reqs li.met::before{content:"\25CF";color:var(--celadon-deep)}
+#com-reqs li b{color:var(--ink);font-weight:600}
+
+/* ---------------- gauges ---------------- */
+#gauges{right:calc(var(--pad)*1.4);top:calc(var(--top-h) + var(--pad)*0.6);width:min(266px,24vw)}
+/* The tracks were fixed at 108 and 46 with a 1fr label whose min-content
+   floor is the word THINNEST — about 248px of grid in a panel that is
+   190px wide below 900px. It did not wrap or clip: an overflowing grid
+   just draws outside its box, so on an upright iPad all five readouts
+   were painted past the edge of the slab and off the side of the screen.
+   Both tracks may now shrink, and the label ellipsises rather than
+   setting a floor under the whole row. */
+.gauge{display:grid;grid-template-columns:minmax(0,1fr) minmax(46px,108px) minmax(30px,46px);
+  align-items:center;gap:.5em;margin-bottom:.7em}
+.gauge label{font:700 11px/1 var(--display);letter-spacing:.10em;color:var(--ink-dim);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Three pixels with a glow is an instrument readout. Twelve with a
+   rounded end is something a hand could have pressed into the bench. */
+.gauge .bar{height:12px;background:var(--ash-3);border-radius:8px;overflow:hidden;position:relative;
+  box-shadow:inset 0 2px 3px #4a352422}
+.gauge .bar i{
+  position:absolute;left:0;top:0;bottom:0;width:0%;
+  background:var(--celadon);border-radius:8px;
+  transition:width .09s linear, background .3s ease;
+}
+.gauge .gv{font:700 13px/1 var(--display);font-variant-numeric:tabular-nums;color:var(--ink);text-align:right}
+.gauge.pedal .bar{
+  height:7px;cursor:ew-resize;pointer-events:auto;
+  background:#4A352420;box-shadow:inset 0 0 0 1px #4A352418;
+}
+.gauge.pedal .bar:hover{background:#4A352433}
+.gauge.pedal label{color:var(--ink-dim)}
+.gauge.warn .bar i{background:var(--warn)}
+.gauge.bad .bar i{background:var(--bad)}
+#vitals{
+  display:flex;justify-content:space-between;gap:.6em;
+  margin-top:.9em;padding-top:.8em;border-top:1px solid var(--line);
+  font:700 11px/1 var(--display);font-variant-numeric:tabular-nums;color:var(--ink-dim);letter-spacing:.03em;
+}
+#vitals b{color:var(--ink);font-weight:800}
+
+/* ---------------- tools ---------------- */
+/* The bottom of the screen is a stack, not three things that happen to
+   be near each other.
+   It used to be three: the hint bar sat at bottom:0, the tool belt at
+   3.4 pads and the side panel at 4.6, each measured from the floor and
+   none of them aware of the others. On a wide screen that looked fine,
+   because the centred belt was nowhere near the right-hand panel. Turn
+   an iPad upright and the belt — 404px of it, and taller still under the
+   coarse-pointer rules — reached across to meet the panel and sat on top
+   of the glaze list, and the hint line ran underneath the buttons.
+   So the two heights are measured and published (Hud._measure), and
+   everything above stands on what is below it. Nothing can drift into
+   anything else, whatever the pointer, the tool count or the length of
+   the hint text. */
+#tools{
+  position:absolute;left:50%;transform:translateX(-50%);
+  bottom:calc(var(--bar-h) + var(--pad)*0.7);
+  display:flex;gap:6px;
+  padding:7px;border-radius:22px;
+}
+.tool{
+  width:62px;height:64px;border:0;border-radius:12px;
+  background:transparent;color:var(--ink-dim);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;
+  cursor:pointer;position:relative;
+  transition:background .18s ease,color .18s ease,transform .18s cubic-bezier(.2,.9,.3,1);
+}
+.tool svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.35;stroke-linecap:round;stroke-linejoin:round}
+.tool .tl{font:700 9px/1 var(--display);letter-spacing:.10em}
+.tool .tk{
+  position:absolute;top:3px;right:6px;font:700 9px/1 var(--display);color:var(--ink);
+}
+.tool:hover{background:var(--ash-3);color:var(--ink)}
+.tool.sel{background:#3F9C8122;color:var(--celadon-deep);transform:translateY(-3px)}
+.tool.sel::after{
+  content:"";position:absolute;left:12px;right:12px;bottom:2px;height:1px;
+  background:var(--celadon);border-radius:10px;
+}
+.tool[disabled]{opacity:.25;cursor:not-allowed}
+
+/* ---------------- bottom bar ---------------- */
+#hud-bottom{
+  position:absolute;left:0;right:0;bottom:0;
+  display:flex;justify-content:space-between;align-items:center;
+  padding:var(--pad) calc(var(--pad)*1.4);
+  background:linear-gradient(0deg,rgba(251,240,223,.88) 0%,rgba(251,240,223,.58) 58%,rgba(251,240,223,0) 100%);
+}
+#keyhints{font:600 11px/1.7 var(--display);color:var(--ink-dim);letter-spacing:.04em;pointer-events:none;text-shadow:0 1px 0 #fff8}
+#keyhints b{color:var(--ink);font-weight:800}
+
+/* The same slab the menu tablets are made of.
+   .btn was a cream fill on a cream card with a 1.56:1 hairline round it —
+   the label read fine, but nothing said it could be pushed. These reuse
+   the drop and the press already proven on .menu button, so the two
+   button families are one family, and primary gets its own darker ledge
+   instead of a cream one showing under a celadon slab. */
+.btn{
+  font:800 11px/1 var(--display);letter-spacing:.14em;text-transform:uppercase;
+  color:var(--ink);background:var(--ash-2);
+  border:0;border-radius:var(--r);
+  padding:1.05em 1.6em;cursor:pointer;
+  display:inline-flex;align-items:center;gap:.7em;
+  box-shadow:0 3px 0 var(--ash-4), 0 9px 20px rgba(46,33,24,.16), inset 0 1px 0 #fff9;
+  transition:transform .14s cubic-bezier(.2,.9,.3,1), box-shadow .14s ease, background .14s ease;
+}
+.btn:hover{background:var(--ash-1);transform:translateY(-2px);
+  box-shadow:0 5px 0 var(--ash-4), 0 13px 26px rgba(46,33,24,.20), inset 0 1px 0 #fff}
+.btn:active{transform:translateY(3px);
+  box-shadow:0 0 0 var(--ash-4), 0 3px 8px rgba(46,33,24,.18), inset 0 2px 7px rgba(46,33,24,.20)}
+.btn.primary{color:#FBF0DF;background:var(--celadon-deep);
+  box-shadow:0 3px 0 #14483A, 0 9px 20px rgba(31,107,87,.30), inset 0 1px 0 #ffffff33}
+.btn.primary:hover{background:var(--celadon);
+  box-shadow:0 5px 0 #14483A, 0 13px 26px rgba(31,107,87,.34), inset 0 1px 0 #ffffff44}
+.btn.primary:active{box-shadow:0 0 0 #14483A, inset 0 2px 7px rgba(0,0,0,.22)}
+.btn.ghost{background:transparent;color:var(--ink-dim);
+  box-shadow:inset 0 0 0 2px var(--ash-4)}
+.btn.ghost:hover{transform:none;background:var(--ash-2);color:var(--ink);
+  box-shadow:inset 0 0 0 2px var(--celadon-deep)}
+.btn.ghost:active{transform:translateY(2px);
+  box-shadow:inset 0 0 0 2px var(--ash-4), inset 0 2px 6px rgba(46,33,24,.16)}
+.btn[disabled]{opacity:.3;pointer-events:none;box-shadow:0 2px 0 var(--ash-4)}
+.btn kbd{
+  font:400 9px/1 var(--mono);border:1px solid currentColor;border-radius:10px;
+  padding:.28em .42em;opacity:.6;
+}
+
+/* ---------------- context panel (glaze / kiln) ---------------- */
+/* Bottom-anchored, not fixed-height.
+   `top: 22vh + 250px` with `max-height: 52vh` puts the foot of this
+   panel at 74vh + 250px — past the bottom of any window shorter than
+   about 960px. On a 800px-tall screen the last three glazes rendered
+   below the viewport with no way to scroll to them, so a third of the
+   glaze palette was unreachable. Pinning the bottom instead makes the
+   panel exactly as tall as the space actually available, and the
+   internal overflow does the rest. */
+#context{
+  right:calc(var(--pad)*1.4);
+  /* under the gauges when there are gauges, under the header when there
+     are not — measured either way, rather than reserving 250px of room
+     for instruments that may not be on screen */
+  top:calc(max(var(--top-h), var(--gauge-b)) + var(--pad)*0.8);
+  /* stands on the tool belt, which stands on the hint bar. --belt-h is
+     0 in the kiln, where there is no belt, so the panel takes that room
+     back instead of leaving a gap where the buttons would have been. */
+  bottom:calc(var(--bar-h) + var(--belt-h) + var(--pad)*1.3);
+  width:min(392px,34vw);
+  /* a column, so the bucket shelf can take the slack and the controls
+     under it stay put */
+  display:flex;flex-direction:column;overflow:hidden;
+}
+/* The kiln has no one list to give: it is a curve and six controls that
+   all have to be reachable, so it scrolls as a whole if it must. */
+#context.kiln{ display:block;overflow:auto; }
+/* The `no-gauges` case is in the `top` above now: --gauge-b is 0 when
+   the instruments are not on screen, so max() falls through to the
+   header and the kiln gets the room without a second rule to keep in
+   step with the first. The class is still set, for anything else that
+   wants to know. */
+
+/* The kiln is a whole phase spent in this panel and nothing else, so it
+   gets the room to be read at a glance. */
+#context.kiln{ width:min(390px,34vw); }
+
+/* What a slider does, shown for the one you are touching.
+   Five permanent explanations is a wall of text that pushed the panel
+   back into scrolling — the very thing being fixed. One at a time costs
+   no height at rest and answers the question at the moment it is asked.
+   focus-within is what makes it work under a thumb, where there is no
+   hover: dragging a range input focuses it. */
+.slider-why{
+  display:none;margin:.35em 0 .1em;
+  font:600 11.5px/1.45 var(--sans);color:var(--ink-dim);
+}
+.slider-row:hover .slider-why,
+.slider-row:focus-within .slider-why,
+.slider-row.showing .slider-why{display:block}
+#context.kiln .slider-row{ margin:.55em 0; }
+#context.kiln .readout{ line-height:1.9; }
+@media (max-height:900px){
+  #context.kiln #curve{ height:74px; }
+  #context.kiln .slider-row{ margin:.42em 0; }
+}
+/* A laptop in a half-height window. The schedule is one screen or it is
+   not a schedule — you cannot judge a curve you have to scroll past to
+   see the slider that shapes it. */
+@media (max-height:760px){
+  #context.kiln #curve{ height:60px; }
+  #context.kiln .slider-row{ margin:.28em 0; }
+  #context.kiln .readout{ line-height:1.65; }
+}
+#context::-webkit-scrollbar{width:5px}
+#context::-webkit-scrollbar-thumb{background:#4A352428;border-radius:3px}
+
+/* Two columns, because twelve buckets in one are 864px of list in a
+   panel 460px tall — you scrolled to find a glaze you had already seen,
+   and the bottom four were never on screen at the same time as the top
+   four you were choosing between. A bucket shelf is something you look
+   along, not something you page through.
+
+   And when there is still not room, it is the SHELF that scrolls, not
+   the panel. Scrolling the panel took the coat-thickness slider off the
+   bottom of the screen — the one control you reach for between every
+   two coats — to make room for buckets you were not looking at. */
+.glaze-list{display:grid;grid-template-columns:1fr 1fr;gap:2px 5px;
+  overflow:auto;min-height:0;align-content:start}
+.glaze{
+  display:grid;grid-template-columns:20px 1fr auto;gap:.5em;align-items:center;
+  padding:.34em .4em;border-radius:10px;cursor:pointer;border:1px solid transparent;
+  transition:background .16s ease,border-color .16s ease;
+  min-width:0;
+}
+.glaze > span{min-width:0}
+.glaze .gn, .glaze .gt{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.glaze:hover{background:#4A35240f}
+.glaze.sel{background:#4A35240d;border-color:#4A352433}
+.glaze .sw{
+  width:20px;height:20px;border-radius:50%;
+  /* Cocoa, not black. At 47% black the dark glazes — tenmoku, cobalt,
+     oxblood — all crushed toward the same flat black and could not be told
+     apart, on the one control the whole glazing phase runs through. */
+  box-shadow:inset 0 -3px 7px #4A352433, inset 0 3px 5px #FFFFFF55, 0 0 0 2px var(--ash-4);
+}
+.glaze .gn{font:400 12px/1.25 var(--serif);letter-spacing:.02em}
+.glaze .gt{font:400 9px/1.2 var(--sans);letter-spacing:.1em;color:var(--ink);text-transform:uppercase}
+.glaze.sel .gn{color:var(--celadon-deep)}
+.glaze .lock{font:400 9px/1 var(--mono);color:var(--ink-dim)}
+.glaze.locked{opacity:.32;cursor:not-allowed}
+
+.slider-row{margin:.85em 0}
+.slider-row label{
+  display:flex;justify-content:space-between;
+  font:600 9px/1 var(--sans);letter-spacing:.16em;color:var(--ink-dim);
+  text-transform:uppercase;margin-bottom:.55em;
+}
+.slider-row label span{font-family:var(--mono);letter-spacing:0;color:var(--celadon-deep)}
+input[type=range]{
+  -webkit-appearance:none;appearance:none;width:100%;height:16px;background:transparent;cursor:pointer;
+}
+input[type=range]::-webkit-slider-runnable-track{height:2px;background:#4A35242e;border-radius:10px}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:11px;height:11px;border-radius:50%;
+  background:var(--celadon);margin-top:-4.5px;box-shadow:0 0 10px #8fd6bd80;
+}
+input[type=range]::-moz-range-track{height:2px;background:#4A35242e;border-radius:10px}
+input[type=range]::-moz-range-thumb{width:11px;height:11px;border:0;border-radius:50%;background:var(--celadon)}
+
+.seg{display:flex;gap:2px;background:#4A35240d;padding:2px;border-radius:10px}
+.seg button{
+  flex:1;border:0;background:transparent;color:var(--ink);cursor:pointer;
+  /* 8px = the track's 10px radius minus its 2px padding. At 1px the
+     selected chip showed four square corners inside a pill. The type
+     stays at 10px/.08em because at the 900px breakpoint #context is
+     190px wide and anything wider makes "Natural" overflow the panel. */
+  font:600 10px/1 var(--sans);letter-spacing:.08em;padding:.75em .2em;border-radius:8px;white-space:nowrap;
+  transition:all .18s ease;
+}
+.seg button:hover{color:var(--ink)}
+/* The track is inset; the chosen chip stands proud of it. It used to be
+   a DARKER wash than the track, which is a hole rather than a button —
+   and celadon on 12.5% ink came to 4.2:1 at 10px. */
+.seg button.sel{
+  background:var(--ash-1);color:var(--celadon-deep);
+  box-shadow:0 1px 0 var(--ash-4), 0 2px 4px rgba(46,33,24,.14);
+}
+
+.readout{font:400 10px/1.7 var(--mono);color:var(--ink);letter-spacing:.03em}
+.readout .k{color:var(--ink-dim);font-weight:700}
+.readout .hot{color:var(--ember-ink);font-weight:700}
+
+/* firing curve canvas */
+/* The firing curve is the most consequential picture in the game and it
+   was drawn on a 33%-black slab inset in a cream panel — the grid and the
+   crystal band are both authored at 0.10 cocoa and vanished on it. A well
+   one step under the plate, with the same 2px ring every other plate has. */
+#curve{width:100%;height:96px;display:block;margin:.4em 0 .8em;border:2px solid var(--ash-4);border-radius:10px;background:var(--ash-2)}
+
+/* ---------------- toasts ---------------- */
+/* Below the header, wherever the header ends. A flat 7.5 pads put these
+   at about 88px, which cleared the two lines the header used to have and
+   not the three it has once a tool description is showing — so the very
+   first toast of the game, the one that explains the wheel, landed on
+   the sentence explaining the tool. */
+#toasts{
+  position:absolute;left:50%;transform:translateX(-50%);
+  top:calc(var(--top-h) + var(--pad)*0.7);
+  display:flex;flex-direction:column;gap:6px;align-items:center;pointer-events:none;
+}
+.toast{
+  font:400 12px/1.4 var(--serif);letter-spacing:.05em;
+  padding:.75em 1.5em;border-radius:16px;
+  background:var(--ash-1);border:2px solid var(--ash-4);
+  color:var(--ink);
+  /* forwards, for the same reason as the overlay: a toast that never
+     animates should be a toast, not an invisible one. */
+  animation:toastin .45s cubic-bezier(.2,.9,.3,1) forwards;
+  /* One shadow. This was declared twice and the second won, so the
+     slab lost the offset underside every other plate has. */
+  box-shadow:0 6px 0 -1px var(--ash-4), 0 18px 34px -20px rgba(46,33,24,.5);
+  max-width:60ch;text-align:center;
+}
+.toast.good{border-color:#8fd6bd55;color:var(--celadon-deep)}
+.toast.bad{border-color:#e2685c55;color:var(--bad-ink)}
+.toast.hot{border-color:#ff8a3d55;color:var(--ember-ink)}
+.toast.out{animation:toastout .5s ease forwards}
+@keyframes toastin{from{opacity:0;transform:translateY(-10px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes toastout{to{opacity:0;transform:translateY(-8px);filter:blur(3px)}}
+
+/* ---------------- overlay ---------------- */
+#overlay{
+  /* fixed, not absolute. It lives inside #hud, which is a relative box
+     in normal flow, so inset:0 was resolving against whatever height
+     #hud happened to have rather than against the screen — and the card
+     centred inside it sat 22px low, which put its bottom edge, and the
+     buttons on it, past the bottom of a short display. A modal scrim
+     belongs to the viewport. */
+  position:fixed;inset:0;display:none;place-items:center;
+  /* Warm, and only just dark enough to sit the card off the room. This
+     was a near-black radial gradient — the last of the old cockpit —
+     and every word on top of it is cocoa ink, so the whole menu was
+     dark type on a dark wash and effectively invisible. */
+  background:rgba(46,33,24,.44);
+  backdrop-filter:blur(7px);z-index:20;
+}
+/* `forwards`, never `both`.
+   `both` fills BACKWARDS as well, which pins the element at the `from`
+   keyframe — opacity 0 — from the moment it is displayed until the
+   animation actually starts running. That is fine while the browser is
+   animating and catastrophic when it is not: iOS stops advancing
+   animations in a tab it is not rendering, and caught here in a
+   non-compositing pane the results card sat at opacity 0 with its
+   animation reading playState "running", currentTime 0, indefinitely.
+   The player finishes a firing and the screen never arrives.
+   This is the same fault as the loading plate that would not go away,
+   with the sign reversed, and it has the same rule behind it: a CSS
+   animation must never be the only thing standing between the player
+   and the content. Without a backwards fill the element simply rests
+   in its own visible state, and the entrance is decoration that either
+   plays or does not. */
+#overlay.on{display:grid;animation:fadein .55s cubic-bezier(.2,.9,.3,1) forwards}
+#overlay.soft{
+  /* The title keeps the piece on the wheel in shot, so the scrim is
+     weighted to the left where the words are and clears away to
+     nothing across the vase. */
+  background:linear-gradient(100deg,rgba(46,33,24,.50) 0%,rgba(46,33,24,.38) 38%,
+                             rgba(46,33,24,.10) 66%,rgba(46,33,24,0) 100%);
+  backdrop-filter:blur(1.5px);
+}
+#ov-inner{
+  /* 880px inside a 1333px window is 66% of the width, and the result of
+     leaving that third empty was not a roomier card — it was a NARROWER
+     notes column, so seven notes wrapped onto two lines each, the card
+     grew past the viewport, and the answer given to that was a
+     scrollbar with the buttons pushed off the bottom edge. The content
+     did not need less room, it needed the room that was already there.
+     Wider card, shorter card. */
+  width:min(1180px,94vw);max-height:calc(var(--vh) * 0.88);
+  display:flex;flex-direction:column;
+  overflow:auto;
+  /* One number, used by the padding AND by the sticky footer that has
+     to cancel it. They were written out separately and the short-window
+     rules changed only one of them, so the buttons unstuck themselves
+     and slid off the bottom on exactly the screens that needed them
+     pinned most. */
+  --card-pad:clamp(26px,3.4vw,52px);
+  padding:var(--card-pad);
+  /* A slab of the same cream the panels are made of. The WebGL clay
+     layer sits below the overlay in the stack, so a plate drawn there
+     would be dimmed by this scrim; this is the same material painted
+     where it can actually be seen. */
+  background:var(--ash-1);
+  color:var(--ink);
+  border-radius:28px;
+  box-shadow:0 22px 52px rgba(46,33,24,.34), inset 0 2px 0 #fff9;
+  animation:rise .55s cubic-bezier(.2,.9,.3,1) forwards;
+}
+/* The title keeps the piece on the wheel in the picture, so its card is
+   narrower and sits over to the left, leaving the pot somewhere to be. */
+#overlay.soft #ov-inner{
+  width:min(520px,52vw);
+  margin-right:auto;margin-left:clamp(16px,5vw,72px);
+}
+#ov-inner::-webkit-scrollbar{width:6px}
+#ov-inner::-webkit-scrollbar-thumb{background:#4A352428;border-radius:3px}
+/* Restored: #overlay.on names this, and without it the warm scrim popped
+   in at full strength on frame one while the card inside it faded and rose
+   over .55s — a flash behind a soft entrance. */
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+@keyframes rise{from{opacity:0;transform:translateY(22px)}to{opacity:1;transform:none}}
+
+.ov-kicker{font:600 10px/1 var(--sans);letter-spacing:.34em;color:var(--celadon-deep);text-transform:uppercase;margin-bottom:1.1em}
+.ov-title{font:400 clamp(30px,4.3vw,58px)/1.05 var(--serif);letter-spacing:.02em;margin-bottom:.4em}
+.ov-sub{font:400 14px/1.75 var(--serif);color:var(--ink-dim);font-style:italic;max-width:62ch;margin-bottom:2em}
+.ov-body{font:400 14px/1.85 var(--serif);color:var(--ink-dim);max-width:64ch}
+.ov-body p{margin-bottom:1.1em}
+.ov-body em{color:var(--celadon-deep);font-style:italic}
+/* Pinned. If a card ever does overflow — a long enough list of notes on
+   a short enough window will always be able to — the thing that goes off
+   the bottom edge must not be the only way out of the screen. Sticky
+   keeps them on the glass with the card's own material behind them, so
+   they are reachable at any height without a scroll to find them. */
+.ov-actions{
+  display:flex;gap:12px;margin-top:2.2em;flex-wrap:wrap;
+  position:sticky;bottom:calc(var(--card-pad) * -1);
+  padding:1.1em 0 calc(var(--card-pad) * 0.5);
+  background:linear-gradient(to bottom,transparent,var(--ash-1) 22%);
+  margin-bottom:calc(var(--card-pad) * -0.5);
+}
+
+/* score sheet */
+.score-grid{display:grid;grid-template-columns:1fr 1fr;gap:clamp(20px,2.6vw,42px);align-items:start}
+.score-rows{display:flex;flex-direction:column;gap:.15em}
+.srow{display:grid;grid-template-columns:1fr 120px 46px;gap:1em;align-items:center;padding:.72em 0;border-bottom:1px solid var(--line)}
+.srow .sk{font:600 10px/1 var(--sans);letter-spacing:.16em;color:var(--ink-dim);text-transform:uppercase}
+.srow .sb{height:2px;background:#4A35241c;border-radius:10px;overflow:hidden}
+.srow .sb i{display:block;height:100%;width:0;background:var(--celadon);box-shadow:0 0 8px var(--celadon);transition:width .9s cubic-bezier(.2,.9,.3,1)}
+.srow .sv{font:400 13px/1 var(--mono);text-align:right;color:var(--ink)}
+.srow.total{border-bottom:0;margin-top:.6em;padding-top:1.1em;border-top:1px solid #4A352436}
+.srow.total .sk{color:var(--ink);font-size:11px}
+.srow.total .sv{font-size:20px;color:var(--celadon-deep)}
+.grade{
+  font:400 clamp(56px,8vw,110px)/.9 var(--serif);
+  color:var(--celadon-deep);letter-spacing:-.02em;
+  text-shadow:0 0 60px #8fd6bd30;
+}
+.grade small{display:block;font:600 10px/1 var(--sans);letter-spacing:.3em;color:var(--ink-dim);margin-top:1.2em;text-transform:uppercase}
+.notes{list-style:none;margin-top:1.6em;display:flex;flex-direction:column;gap:.6em}
+.notes li{font:400 12.5px/1.6 var(--serif);color:var(--ink-dim);display:flex;gap:.7em;align-items:baseline}
+.notes li::before{content:"\2014";color:var(--ink-faint)}
+.notes li.good::before{content:"\2726";color:var(--celadon-deep)}
+.notes li.bad::before{content:"\2715";color:var(--bad)}
+
+/* gallery */
+.shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(146px,1fr));gap:14px;margin-top:1.6em}
+.piece{
+  border:1px solid var(--line);border-radius:10px;padding:12px;background:#4A352408;
+  transition:all .22s ease;
+}
+.piece:hover{background:#4A352412;border-color:#4A35243d;transform:translateY(-2px)}
+.piece canvas{width:100%;height:112px;display:block}
+.piece .pn{font:400 12px/1.3 var(--serif);margin-top:.7em}
+.piece .pg{font:400 9px/1 var(--mono);color:var(--ink-dim);margin-top:.4em;letter-spacing:.08em}
+
+/* menu list */
+/* Pressable tablets. These were borderless text rows with a one pixel
+   left rule, which is a navigation list on a dark site; nothing about
+   them said "this is a thing you push". The drop under each one is the
+   thickness of the slab, and pressing takes it away. */
+.menu{display:flex;flex-direction:column;gap:10px;margin-top:1.7em}
+.menu button{
+  text-align:left;border:0;cursor:pointer;color:var(--ink);
+  background:var(--ash-2);
+  padding:1.0em 1.25em;border-radius:18px;
+  font:700 18px/1.15 var(--display);letter-spacing:.01em;
+  display:flex;justify-content:space-between;align-items:center;gap:1.2em;
+  box-shadow:0 3px 0 var(--ash-4), 0 9px 20px rgba(46,33,24,.16), inset 0 1px 0 #fff9;
+  transition:transform .14s cubic-bezier(.2,.9,.3,1), box-shadow .14s ease, background .14s ease;
+}
+.menu button:hover{
+  background:var(--ash-1);transform:translateY(-2px);
+  box-shadow:0 5px 0 var(--ash-4), 0 13px 26px rgba(46,33,24,.20), inset 0 1px 0 #fff;
+}
+.menu button:active{
+  transform:translateY(3px);
+  box-shadow:0 0 0 var(--ash-4), 0 3px 8px rgba(46,33,24,.18), inset 0 2px 7px rgba(46,33,24,.20);
+}
+.menu button small{
+  font:800 10px/1 var(--display);color:var(--celadon-deep);
+  letter-spacing:.16em;white-space:nowrap;
+}
+.menu button[disabled]{opacity:.42;pointer-events:none;box-shadow:0 2px 0 var(--ash-4)}
+
+/* lore card */
+.lore-card{
+  border-left:2px solid var(--celadon-deep);padding:.2em 0 .2em 1.5em;margin:1.6em 0;
+}
+.lore-card .lc-h{font:600 9px/1 var(--sans);letter-spacing:.28em;color:var(--celadon-deep);text-transform:uppercase;margin-bottom:.9em}
+.lore-card p{font:400 14px/1.85 var(--serif);color:var(--ink-dim);font-style:italic}
+
+/* ---------------- boot ---------------- */
+#boot{
+  position:absolute;inset:0;z-index:40;display:grid;place-content:center;justify-items:center;
+  /* The first thing anybody sees. It was a black void with a green bar
+     in it, which belongs to a different game than the one that loads
+     behind it. */
+  background:radial-gradient(ellipse at 50% 42%, #FBF0DF, #E8D6B8 78%);
+  transition:opacity .9s ease,visibility .9s;
+}
+#boot.gone{opacity:0;visibility:hidden;pointer-events:none}
+#boot-mark{filter:drop-shadow(0 10px 18px rgba(46,33,24,.22));animation:breathe 3.4s ease-in-out infinite}
+@keyframes breathe{0%,100%{transform:scale(1);opacity:.85}50%{transform:scale(1.045);opacity:1}}
+#boot-title{font:700 clamp(38px,6vw,74px)/1 var(--display);letter-spacing:.34em;margin:.7em 0 0 .4em;color:var(--ink)}
+#boot-sub{font:700 11px/1 var(--display);letter-spacing:.5em;color:var(--celadon-deep);margin:1.3em 0 2.6em .5em}
+#boot-bar{width:min(260px,52vw);height:10px;border-radius:6px;background:var(--ash-3);box-shadow:inset 0 2px 5px rgba(46,33,24,.20);overflow:hidden}
+#boot-bar i{display:block;height:100%;width:0;border-radius:6px;background:var(--celadon);transition:width .45s ease}
+#boot-status{font:700 10px/1 var(--display);letter-spacing:.22em;color:var(--ink-dim);margin-top:1.5em;text-transform:uppercase}
+
+/* ---------------- the hand ----------------
+   The operating system's, not mine.
+
+   A pottery game is a game about your hands, and the pointer over the
+   clay was an arrow — the one thing on screen that belongs to a
+   spreadsheet. I drew a replacement seven times and every one of them
+   came out a mitten: fingers of equal length and thickness, a palm that
+   was a rounded rectangle, a thumb that read as a lump on the side. At
+   sixteen pixels there is no room to be nearly right, and I was not
+   nearly right.
+
+   `grab` and `grabbing` are drawn by the platform. They are a real open
+   hand and a real closed one, they are what every map and every canvas
+   in the world uses for "you can take hold of this", they scale with
+   whatever cursor size the player has set in their own accessibility
+   settings, and they cost one line each.
+
+   The class-driven half stays, because that part was never the problem:
+   `body.grabbing` had a rule here for a long time and nothing in the
+   game ever added the class, so the pressed state has never once
+   applied. It is set and cleared with the pointer now. */
+canvas#gl{ cursor:grab; }
+body.grabbing canvas#gl{ cursor:grabbing; }
+
+/* Narrow windows.
+   This was written for a small desktop window and then an iPad turned
+   upright walked into it at 834px, which is not the same thing at all.
+   Two of its rules did real damage there: a hardcoded `bottom` that
+   overrode the stack and dropped the glaze list under the tool belt,
+   and a 190px panel — half the room available — that a two-column
+   bucket shelf cannot live in. Neither is set here now. */
+@media (max-width:900px){
+  #commission{display:none}
+  #gauges{width:190px;top:calc(var(--vh) * 0.15)}
+  /* No hardcoded 230px. The base rule stands the panel under whichever
+     of the header and the instruments is lower, MEASURED — --gauge-b is
+     the gauges' own bottom edge and 0 when they are not on screen. This
+     override reintroduced a fixed reservation on top of the gauges'
+     moved position, so with the instruments switched off it held 230px
+     of nothing: at 683x640 the panel came out 168px tall, the shelf got
+     16px of the 161px it needs, and not one of the twelve buckets was
+     fully visible. Only the width is a narrow-window matter. */
+  #context{width:min(300px,40vw)}
+  #context.kiln{width:min(340px,46vw)}
+  .score-grid{grid-template-columns:1fr}
+}
+/* A small window is not a small finger. Sizing the targets by width
+   alone undid the whole coarse-pointer block on an upright tablet,
+   which is narrow AND touched: the tool buttons went back to 48px
+   there, under the 44pt that a thumb needs. */
+@media (max-width:900px) and (pointer:fine){
+  .tool{width:48px;height:54px}
+}
+/* Below this there is genuinely no room for two columns of buckets. */
+@media (max-width:620px){
+  .glaze-list{grid-template-columns:1fr}
+}
+
+/* ============================================================
+   TOUCH.
+   ============================================================
+   This block used to sit near the top of the file, and every line of it
+   was dead. A media query adds no specificity, so a rule inside one is
+   beaten by any equally specific rule that comes LATER — and all eight
+   of these were re-declared further down: .tool at 285, .menu button at
+   616, .btn at 321, input[type=range] at 458, .glaze at 428, .seg
+   button at 470. Measured with a coarse pointer emulated, the range
+   input computed to 16px and .btn to 11.55px of padding, exactly as on
+   a desktop. Every touch enlargement the game thought it was making had
+   never once been applied.
+   Nothing here is new. It is the same block, at the end, where it wins.
+
+   A tool button at 48px is fine under a mouse and too small under a
+   thumb; 44px is the size everyone converged on, and a range slider's
+   thumb is the worst offender in the interface at 18. */
+@media (pointer:coarse){
+  .tool{width:60px;height:66px}
+  .menu button{padding:1.2em 1.25em}
+  .btn{padding:1.15em 1.7em}
+  input[type=range]{height:34px}
+  input[type=range]::-webkit-slider-thumb{width:26px;height:26px}
+  input[type=range]::-moz-range-thumb{width:26px;height:26px}
+  .glaze{padding:.44em .45em}
+  .seg button{padding:1em .2em}
+
+  /* The side panel too: an upright iPad matches both this and the
+     narrow-window block, and whichever is written last decides. A
+     tablet is touched whatever its width, so this is. */
+  #context{ width:min(348px,40vw); }
+  #context.kiln{ width:min(392px,46vw); }
+}
+
+/* ---------------- the hand: what a press will do ---------------- */
+#hand{
+  position:absolute;z-index:6;pointer-events:none;
+  transform:translate(18px,-50%);
+  display:none;align-items:center;gap:.55em;
+  padding:.45em .75em;border-radius:14px;
+  box-shadow:0 3px 0 var(--ash-4), 0 8px 16px rgba(46,33,24,.18), inset 0 1px 0 #fff9;
+  white-space:nowrap;
+}
+#hand.on{display:flex}
+#hand-verb{
+  font:800 10.5px/1 var(--display);letter-spacing:.14em;color:var(--celadon-deep);
+  text-transform:uppercase;
+}
+#hand i{display:block;width:46px;height:6px;background:var(--ash-3);border-radius:4px;overflow:hidden}
+#hand i b{display:block;height:100%;width:0;background:var(--celadon);border-radius:4px}
+#hand.idle{border-color:var(--ash-3)}
+#hand.idle #hand-verb{color:var(--ink-dim)}
+
+/* ---------------- silhouette against the brief ---------------- */
+/* It lives inside the commission panel: the shape asked for belongs
+   next to the words asking for it, and one panel cannot collide with
+   itself on a short screen. */
+#formview{ margin:0 0 1em; }
+#silho{width:100%;height:auto;display:block}
+#silho-key{
+  display:flex;gap:1.1em;margin-top:.7em;padding-top:.7em;border-top:1px solid var(--line);
+  font:600 8.5px/1 var(--sans);letter-spacing:.14em;color:var(--ink-dim);text-transform:uppercase;
+}
+#silho-key span{display:flex;align-items:center;gap:.5em}
+#silho-key i{width:12px;height:2px;border-radius:10px;display:block}
+#silho-key .k-target{background:#5f6b70}
+#silho-key .k-now{background:var(--celadon);box-shadow:0 0 6px var(--celadon)}
+
+/* ---------------- coach line ---------------- */
+/* Slimmer, and lower.
+   Measured against the pot's own screen box, this bar was covering
+   13,000 square pixels of the one object the whole game is about. It now
+   sits in the band between the foot of the pot and the tool bar, and it
+   is a strip rather than a slab. */
+/* The one line that tells you what to do next, and it was landing on
+   the two panels either side of it.
+   left:50% with no right makes an absolutely positioned box shrink to
+   fit inside the half of the screen that is left of it, so max-width was
+   dead below about 1560px and the coach's left edge sat at exactly 25%
+   of the window — straight through the commission card on anything
+   under ~1300px, every brief, at every size tested. And its bottom was
+   measured from the floor rather than from the tool belt, so the belt
+   covered the descenders of its last line.
+   Now it is centred between left:0 and right:0, which lets max-width
+   mean something, and that max-width is told how much middle the side
+   panels have left it. */
+#coach{
+  /* Centred in the gap between the panels, not in the middle of the
+     screen. Anchoring to the edges and subtracting the widest panel
+     twice is correct arithmetic for a screen-centred box and a waste of
+     a window: with only the brief up, the empty right-hand side was
+     reserved for a panel that was not there. */
+  position:absolute;left:var(--side-l);right:var(--side-r);
+  margin-inline:auto;width:fit-content;
+  bottom:calc(var(--bar-h) + var(--belt-h) + var(--pad)*1.1);
+  display:flex;align-items:center;gap:.85em;
+  max-width:min(780px, calc(var(--vw) - var(--side-l) - var(--side-r) - var(--pad)*2));
+  padding:.68em 1.35em;border-radius:18px;
+  opacity:0;transition:opacity .45s ease;
+  pointer-events:none;
+}
+#coach.on{opacity:1}
+#coach-step{
+  flex:none;width:22px;height:22px;border-radius:50%;
+  border:2px solid var(--celadon-deep);color:var(--celadon-deep);
+  display:grid;place-items:center;
+  font:800 10px/1 var(--display);
+}
+#coach-text{font:600 13px/1.45 var(--display);color:var(--ink);letter-spacing:.01em}
+#coach-text b{color:var(--celadon-deep);font-weight:800}
+#coach.done{border-color:var(--celadon);background:#EAF6F0}
+#coach.done #coach-step{background:var(--celadon);color:#FBF0DF;border-color:var(--celadon)}
+
+
+/* The firing-mode note. It is not a slider explanation but it wants the
+   same quiet voice, and unlike those it is always showing: it is the
+   only thing in the panel when the Guild has the kiln. */
+.guild-note{ display:block; margin:.2em 0 .9em; }
+
+/* On the pot, and out of layers.
+   A pot carries three glazes and no more, so which three it is carrying
+   has to be visible at a glance — that is the difference between a shelf
+   you are browsing and the choices you have already committed to. And a
+   bucket you cannot reach for is not the same as one you have not earned:
+   .locked means it is not in your shed, .nofit means there is no layer
+   left to put it in. */
+.glaze.loaded{ box-shadow: inset 3px 0 0 var(--celadon); }
+.glaze.loaded .lock{ color:var(--celadon-deep); font-weight:700 }
+.glaze.nofit{ opacity:.45; cursor:not-allowed }
+
+/* ============================================================
+   A SHORT SCREEN.
+   ============================================================
+   Measured on the viewport an iPad in Safari actually gives the page —
+   1194 x 675, once the toolbar and the tab strip have taken their cut —
+   the interface covered 45% of the screen at the wheel and 58% in the
+   glaze room. The single largest thing on it was not a panel at all: the
+   header ran to 153px, almost a quarter of the display, and the hint bar
+   took another 11%. Two full-width bars, a third of the game, before any
+   panel had been drawn.
+   Nothing is removed here. The type comes down to what a tablet held at
+   arm's length can still read, and the air around it comes out. */
+@media (max-height:760px){
+  #hud-top{ padding:calc(var(--pad)*0.55) calc(var(--pad)*1.2); }
+  #stage-name{ font-size:clamp(17px,1.9vw,24px); letter-spacing:.10em; }
+  #stage-hint{ margin-top:.35em; font-size:11.5px; line-height:1.45; max-width:44ch; }
+  #tool-tip{ margin-top:.3em; font-size:11.5px; line-height:1.4; }
+  .led-v{ font-size:14px; }
+  #ledger{ gap:1.1em; }
+  #hud-bottom{ padding:calc(var(--pad)*0.6) calc(var(--pad)*1.2); }
+  #keyhints{ font-size:10px; }
+  #coach{ padding:.5em 1em; }
+}
+
+/* ============================================================
+   OUT OF THE WAY.
+   ============================================================
+   "Интерфейс для айпада огромный и из-за него очень трудно играть, надо
+   его уменьшить или сделать возможность скрывать ненужные интерфейсы."
+   Both, then. The panels that are there to be READ — the letter, the
+   instruments, the coach line, the toasts — fold away on one tap, and
+   the ones you work with stay. The pot is the thing you came to look at.
+   Nothing is lost while they are folded: the button says so, and the
+   requirements are still enforced by the brief. */
+#hud.bare #commission,
+#hud.bare #gauges,
+#hud.bare #coach,
+#hud.bare #toasts,
+#hud.bare #stage-hint,
+#hud.bare #tool-tip{ display:none; }
+/* The shelf goes too. You choose a bucket and then you paint, and while
+   you are painting the shelf is 40% of the width of an iPad standing
+   between you and the pot. Fold it; one tap brings it back. */
+#hud.bare #context{ display:none; }
+#hud.bare #hud-top{ background:none; }
+
+#bare-toggle{
+  position:absolute; z-index:7;
+  right:calc(var(--pad)*1.4); bottom:calc(var(--bar-h) + var(--pad)*0.7);
+  display:flex; align-items:center; gap:.5em;
+  padding:.62em .95em; border-radius:14px; border:0; cursor:pointer;
+  background:var(--ash-1); color:var(--ink-dim);
+  font:800 10px/1 var(--display); letter-spacing:.14em; text-transform:uppercase;
+  box-shadow:0 3px 0 var(--ash-4), 0 8px 16px rgba(46,33,24,.18), inset 0 1px 0 #fff9;
+}
+#bare-toggle:active{ transform:translateY(2px); box-shadow:0 1px 0 var(--ash-4); }
+#bare-toggle i{
+  display:block; width:13px; height:11px; border:2px solid currentColor;
+  border-radius:3px; opacity:.85;
+}
+#hud.bare #bare-toggle i{ border-style:dashed; opacity:.5; }
+@media (pointer:coarse){
+  #bare-toggle{ padding:.9em 1.15em; font-size:11px; }
+}
+
+/* ============================================================
+   A READOUT YOU CAN SEE ON THE DEVICE.
+   ============================================================
+   "КАК Я БЛЯТЬ ТЕБЕ ПОСМОТРЮ ЧТО ДАЕТ ЧЕРНЫЙ ЭКРАН ЕСЛИ БЛЯТЬ У МЕНЯ
+   НЕТ МАКА А НА АЙПАДЕ Я НЕ МОГУ БЛЯТЬ НИЧЕГО СДЕЛАТЬ" — and that is
+   fair. A web inspector on an iPad needs a Mac and a cable. Telling
+   someone to open a console they cannot open is not a diagnostic, it is
+   a way of not having one.
+   So the readout is in the game. Four taps on the day counter opens it,
+   it says what build is running, what the screen really measures, what
+   the last gesture was taken to be, and every black or white frame it
+   has caught, and it can be screenshotted and sent. */
+#diag{
+  position:absolute; z-index:9; inset:auto var(--pad) var(--pad) var(--pad);
+  max-height:calc(var(--vh) * 0.62); overflow:auto;
+  display:none; padding:1em 1.15em; border-radius:16px;
+  background:#FBF0DFF2; color:var(--ink);
+  font:600 11px/1.65 var(--mono); letter-spacing:.01em;
+  box-shadow:0 4px 0 var(--ash-4), 0 14px 28px rgba(46,33,24,.28);
+  -webkit-overflow-scrolling:touch;
+  /* #hud is pointer-events:none and hands it back only to .panel, nav,
+     button and .clickable — and this is none of those, so the one
+     instrument a player with no console can reach could not be
+     scrolled. Its own Close button worked, because that IS a button;
+     everything above the fold, which is where the blank-frame rows
+     they were asked to photograph appear, could not be reached. */
+  pointer-events:auto;
+}
+#diag.on{ display:block; }
+#diag h4{ font:800 10px/1 var(--display); letter-spacing:.16em; text-transform:uppercase;
+  color:var(--ink-dim); margin:0 0 .7em; }
+#diag b{ color:var(--celadon-deep); }
+#diag .bad{ color:var(--bad-ink); }
+#diag button{
+  margin-top:.9em; padding:.7em 1.1em; border:0; border-radius:12px; cursor:pointer;
+  background:var(--celadon-deep); color:#FBF0DF;
+  font:800 10px/1 var(--display); letter-spacing:.14em; text-transform:uppercase;
+}
+
+/* ============================================================
+   A PANEL THAT SCROLLS HAS TO LOOK LIKE ONE.
+   ============================================================
+   iOS draws no scrollbar until a finger is already on the thing, so a
+   panel with more content below the fold does not read as scrollable.
+   It reads as a panel whose bottom has been cut off — which is exactly
+   how it was reported. A soft edge is the only honest signal available:
+   text that fades out is text that continues.
+   And on a short screen the silhouette gives up some height first, so
+   there is less to hide in the first place. */
+#commission{
+  -webkit-mask-image:linear-gradient(180deg,#000 0,#000 calc(100% - 26px),transparent 100%);
+  mask-image:linear-gradient(180deg,#000 0,#000 calc(100% - 26px),transparent 100%);
+  -webkit-overflow-scrolling:touch;
+}
+@media (max-height:760px){
+  /* Shorter, and still the right shape.
+     `max-height` alone caps the height of a canvas whose width is
+     100%, so the drawing is squashed: measured 306x120 against an
+     intrinsic 480x330, an aspect of 2.55 where it should be 1.455 —
+     43% flat. The silhouette is the picture of the shape the brief is
+     asking for, and the player is matching a pot against it by eye. A
+     smaller one saves the height this rule is for; a distorted one
+     tells them to throw something the brief does not want.
+     width:auto lets it scale from the height instead. */
+  #formview canvas{ max-height:140px; width:auto; max-width:100%; margin:0 auto; }
+  #com-text{ font-size:11.5px; line-height:1.55; }
+  #com-reqs{ gap:.35em; }
+}
+/* Below this the brief cannot have everything, so it is told what to
+   drop. At 600px tall the panel gets 393px, and c14's eight conditions
+   plus the diagram plus the quote come to 462 — two requirements were
+   going over the edge. The client's speech goes first, then the diagram
+   gets smaller; the list of things you are being judged on stays whole,
+   because that is the job.
+   AFTER the 760 block, so it wins where both apply. */
+@media (max-height:640px){
+  #com-text{ display:none; }
+  #formview canvas{ max-height:96px; }
+  #com-reqs{ gap:.3em; }
+}
+
+
+
+/* ------------------------------------------------------------------ */
+/*  Short windows                                                      */
+/*                                                                     */
+/*  A short window is short because of the window, not because of the  */
+/*  content, and the answer to it is to spend less of it on            */
+/*  decoration. The display face, the row padding and the card's own   */
+/*  margins are the largest things on the card that carry no           */
+/*  information, so they are what gives way. 720px tall is a laptop    */
+/*  and half the tablets in the world; it is not a rare case to be     */
+/*  handled with a scrollbar.                                          */
+/*                                                                     */
+/*  THIS BLOCK MUST STAY AT THE END OF THE FILE. It was written        */
+/*  further up first, and every rule in it lost to the base rule of    */
+/*  the same specificity that came later — the title measured 58px     */
+/*  when the override asked for 42. That is the second time a block    */
+/*  in this stylesheet has been silently dead for exactly that         */
+/*  reason.                                                            */
+/* ------------------------------------------------------------------ */
+/* Two cards, one row.
+   Stacked, the unlock note and the charter quote added their full
+   heights to a card that was already the tallest thing on the screen —
+   and there is a whole column of width sitting next to each of them
+   doing nothing. Side by side they cost one card's height instead of
+   two. A single card simply fills the row. */
+.lore-row{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(260px,1fr));
+  gap:clamp(12px,1.4vw,20px);
+  align-items:start;
+}
+.lore-row .lore-card{margin-top:0}
+
+/* Narrow means ONE column, and that makes the card SHORTER, not taller.
+   It is the wrong way round until you look at what actually costs the
+   height: at 768px wide the two columns are about 330px each, every one
+   of the seven notes wraps onto two or three lines, and the card runs
+   to 988px. Given the full width the same notes take one line each and
+   the whole thing comes in shorter than the two-column version. The
+   column count is not the point — the wrapping is. */
+@media (max-width: 900px){
+  .score-grid{grid-template-columns:1fr;gap:clamp(14px,2vw,22px)}
+}
+
+@media (max-height: 820px){
+  /* Room is the scarce thing here, so take a little more of it. */
+  #ov-inner{max-height:calc(var(--vh) * 0.94);--card-pad:clamp(16px,2vw,26px)}
+  .ov-title{font-size:clamp(26px,3.2vw,40px);margin-bottom:.3em}
+  .ov-kicker{margin-bottom:.7em}
+  .score-grid{gap:clamp(16px,2vw,28px)}
+  .srow{padding:.55em 0}
+  .srow.total{margin-top:.3em;padding-top:.8em}
+  .notes{margin-top:1.1em;gap:.45em}
+  .grade{font-size:clamp(44px,5vw,64px)}
+  .grade small{margin-top:.7em}
+  .lore-card{padding:.9em 1.1em;margin-top:1.1em}
+  .ov-actions{margin-top:1.4em}
+
+  /* The bucket shelf, on a short screen.
+     Twelve glazes in two columns is six rows of a two-line item, and
+     measured that is 350px of list. At 1280x720 the panel can give it
+     277 and at 1024x600 only 185 — so a third to a half of the shelf
+     was off the bottom, which is the same complaint as everything else
+     here: a scrollbar standing in for a decision about what matters.
+     Each item is a name and a type stacked. The name is what you are
+     choosing by; the type is a label you have already learnt by the
+     time you own twelve of them. Dropping it makes every item one line
+     instead of two and the whole shelf fits with room to spare, with
+     the names still full width and still readable. */
+}
+
+/* Looking at a finished piece: the room stays, the workbench does not. */
+/* The ids here have to be the ids that exist. Two of these were
+   invented — #toolbar and #bottom-bar — so the tool belt and the hint
+   bar stayed on screen over a finished piece, and the test that was
+   supposed to catch it asked getElementById for a name nothing has and
+   read the null back as "hidden". They are #tools and #hud-bottom. */
+#hud.viewing #context,
+#hud.viewing #commission,
+#hud.viewing #tools,
+#hud.viewing #hud-bottom,
+#hud.viewing #coach,
+#hud.viewing #gauges{display:none !important}
+
+/* Touch targets that a thumb can actually hit.
+   The pedal's bar is 7px tall and the Hide button measured 23 — the
+   control added FOR the tablet complaint, at half the 44pt a thumb
+   needs. The pedal keeps its thin look and gets an invisible hit area
+   around it, because a fat pedal is a different instrument. */
+@media (pointer:coarse){
+  .gauge.pedal .bar{position:relative}
+  .gauge.pedal .bar::after{
+    content:'';position:absolute;left:0;right:0;top:-19px;bottom:-19px;
+  }
+  #bare-toggle{min-height:44px}
+}
+
+/* ---------------- a piece, and its card ---------------- */
+/* The shelf items became buttons so they can be tapped and reached by a
+   keyboard; they were divs with a hover transform and no handler, which
+   is a control that looks live and is not. */
+.piece{
+  appearance:none;font:inherit;color:inherit;text-align:left;width:100%;
+}
+.ov-hint{
+  font:400 12px/1.5 var(--serif);color:var(--ink-dim);
+  margin-top:1.4em;font-style:italic;
+}
+.card-wrap{
+  display:grid;grid-template-columns:minmax(220px,320px) 1fr;
+  gap:clamp(18px,2.4vw,34px);align-items:start;margin-top:1.4em;
+}
+.card-preview{
+  background:#4A352412;border-radius:16px;padding:10px;
+}
+.card-preview img{
+  display:block;width:100%;height:auto;border-radius:10px;
+  box-shadow:0 8px 22px rgba(46,33,24,.22);
+}
+.card-fields{display:flex;flex-direction:column;min-width:0}
+.fl{
+  display:block;font:600 10px/1 var(--sans);letter-spacing:.16em;
+  color:var(--ink-dim);text-transform:uppercase;margin-bottom:1.1em;
+}
+.fl textarea,.fl input{
+  display:block;width:100%;margin-top:.7em;
+  font:400 14px/1.5 var(--serif);color:var(--ink);
+  background:#FFFFFF7a;border:1px solid var(--line);border-radius:12px;
+  padding:.7em .85em;resize:none;
+  /* 16px or iOS zooms the whole page in when the field is focused, and
+     the layout the player was looking at is gone. */
+  font-size:16px;
+}
+.fl textarea:focus,.fl input:focus{outline:2px solid var(--celadon);outline-offset:1px}
+/* One column when there is not room for two, so the preview stays big
+   enough to actually judge the card by. */
+@media (max-width: 760px){
+  .card-wrap{grid-template-columns:1fr}
+  .card-preview{max-width:320px;margin:0 auto}
+}
+
+/* The bucket shelf gets its own threshold, and a taller one.
+   At 1194x834 — an iPad in landscape, the single most likely screen
+   this game is played on — the shelf needed 350px and the panel could
+   give it 348. Two pixels, and the twelfth glaze is under the fold.
+   820 is the wrong number to hang that on; the shelf runs out of room
+   well before the results card does. */
+/* Narrow counts too, not just short. In portrait the screen is tall but
+   the panel is 34vw of it — 261px at 768 wide — and a two-line item in a
+   cramped column is the worst of both: the type label is ellipsised down
+   to nothing useful AND it costs a whole row of height. 768x1024 missed
+   fitting by five pixels on the height rule alone. */
+@media (max-height: 900px), (max-width: 900px){
+  .glaze{padding:.2em .4em}
+  .glaze .gt{display:none}
+}
+
+/* The shelf on a short screen: compact the item first, then decide how
+   many columns the width can carry. These were one rule, and it sat
+   after the `max-width:620px` one-column rule and beat it — three
+   columns crammed into a panel the earlier rule says has no room for
+   two. A media query adds no specificity; only position does. Split by
+   width so the two cannot fight, and note that 620 was written when an
+   item was two lines tall: at 21px each, two columns fit a 240px panel
+   comfortably, and one column of twelve does not fit at all. */
+@media (max-height: 680px){
+  .glaze{grid-template-columns:14px 1fr;gap:.35em;padding:.16em .3em}
+  .glaze .sw{width:14px;height:14px}
+  .glaze .gn{font-size:11px}
+  .glaze .lock{display:none}
+}
+@media (max-height: 680px) and (min-width: 621px){
+  .glaze-list{grid-template-columns:1fr 1fr 1fr}
+}
+@media (max-height: 680px) and (max-width: 620px){
+  .glaze-list{grid-template-columns:1fr 1fr}
+}
