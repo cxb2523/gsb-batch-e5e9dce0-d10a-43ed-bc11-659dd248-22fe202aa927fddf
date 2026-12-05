@@ -479,6 +479,201 @@
           var adblocker = false;
           var gameStarted = false;
           var updatedScreenSize = false;
+
+          // --- Single synchronized chain for canvas size + game run state ---
+          // Only one code path may report a screen size to the wasm module
+          // (reportScreenSizeToC). Every size-related event (window resize,
+          // fullscreenchange's delayed callback, visibility restore, startup) feeds
+          // into the same coalescing machinery so one round of changes results in at
+          // most one update_screen_size call, and reports only happen once the game
+          // has started AND the canvas has been requested/initialized.
+          var gamePaused = false; // mirrors app_pause/app_resume state
+          var canvasReady = false; // canvas element exists and was requested by Module
+          var sizeReportPending = false; // a coalesced size report is scheduled
+          var sizeReportScheduled = false; // rAF/timeout for the pending report is live
+          var sizeReportRafId = 0;
+          var sizeReportTimeoutId = null;
+          var fullscreenSettleTimeoutId = null;
+          // Last geometry reported to C, used to guarantee a single report per change.
+          var lastReportedSize = { width: 0, height: 0, dpr: 0 };
+          // Observable debug markers (read-only view of the synchronization state).
+          var driveMadSyncDebug = {
+            get gameStarted() {
+              return gameStarted;
+            },
+            get canvasReady() {
+              return canvasReady;
+            },
+            get gamePaused() {
+              return gamePaused;
+            },
+            get sizeReportPending() {
+              return sizeReportPending;
+            },
+            get updatedScreenSize() {
+              return updatedScreenSize;
+            },
+            get lastReportedSize() {
+              return {
+                width: lastReportedSize.width,
+                height: lastReportedSize.height,
+                dpr: lastReportedSize.dpr,
+              };
+            },
+            get fullscreenActive() {
+              return !!document.fullscreenElement;
+            },
+          };
+          window.driveMadSyncDebug = driveMadSyncDebug;
+
+          function isCanvasReadyForReport() {
+            return !!document.getElementById("canvas") && requestedCanvas;
+          }
+
+          function canReportScreenSize() {
+            return gameStarted && isCanvasReadyForReport();
+          }
+
+          // The single choke point through which every screen size report must pass.
+          // Returns true when the wasm module was actually notified. Re-measures the
+          // current geometry itself so delayed callbacks (fullscreen settle timers,
+          // visibility restore) always act on the latest size.
+          function reportScreenSizeToC() {
+            if (!canReportScreenSize()) {
+              return false;
+            }
+            let canvas = document.getElementById("canvas");
+            let width = canvas.width;
+            let height = canvas.height;
+            let dpr = window.devicePixelRatio;
+            // Same round of changes -> only one report, even if several events fire.
+            if (
+              updatedScreenSize &&
+              lastReportedSize.width === width &&
+              lastReportedSize.height === height &&
+              lastReportedSize.dpr === dpr
+            ) {
+              return false;
+            }
+            Module.ccall(
+              "update_screen_size",
+              "v",
+              ["number", "number", "number"],
+              [width, height, dpr]
+            );
+            lastReportedSize.width = width;
+            lastReportedSize.height = height;
+            lastReportedSize.dpr = dpr;
+            updatedScreenSize = true;
+            return true;
+          }
+
+          // Re-layout the DOM/canvas to the current window size and remember that a
+          // size report is owed. The report itself is coalesced by
+          // scheduleScreenSizeReport/flushPendingScreenSizeReport.
+          function applyCanvasLayout() {
+            let iw = window.innerWidth;
+            let ih = window.innerHeight;
+            let canvas = document.getElementById("canvas");
+            let border = document.getElementById("canvas_border");
+            let targetWidth = Math.round(iw * window.devicePixelRatio);
+            let targetHeight = Math.round(ih * window.devicePixelRatio);
+            // Skip reassigning identical dimensions: assigning canvas.width resets the
+            // WebGL drawing buffer even when the value is unchanged.
+            if (canvas.width !== targetWidth) {
+              canvas.width = targetWidth;
+            }
+            if (canvas.height !== targetHeight) {
+              canvas.height = targetHeight;
+            }
+            border.style.marginTop = "0px";
+            let gradient = document.getElementById("gradient");
+            let webViewContent = document.getElementById("webview_content");
+            [gradient, webViewContent].forEach((e) => {
+              if (e) {
+                e.style.left = "0px";
+              }
+            });
+            [canvas, gradient, webViewContent].forEach((e) => {
+              if (e) {
+                e.style.width = iw + "px";
+                e.style.height = ih + "px";
+                e.style.borderRadius = "0px";
+              }
+            });
+          }
+
+          // Run any owed size report immediately (re-measuring first). Used on
+          // visibility restore so the freshest size is guaranteed to be reported
+          // before the game is resumed.
+          function flushPendingScreenSizeReport() {
+            applyCanvasLayout();
+            sizeReportPending = true;
+            cancelScheduledScreenSizeReport();
+            let reported = reportScreenSizeToC();
+            sizeReportPending = false;
+            return reported;
+          }
+
+          function cancelScheduledScreenSizeReport() {
+            if (sizeReportRafId && typeof cancelAnimationFrame === "function") {
+              cancelAnimationFrame(sizeReportRafId);
+            }
+            sizeReportRafId = 0;
+            if (sizeReportTimeoutId !== null) {
+              clearTimeout(sizeReportTimeoutId);
+              sizeReportTimeoutId = null;
+            }
+            sizeReportScheduled = false;
+          }
+
+          function runScheduledScreenSizeReport() {
+            cancelScheduledScreenSizeReport();
+            if (!sizeReportPending) {
+              return;
+            }
+            sizeReportPending = false;
+            applyCanvasLayout();
+            reportScreenSizeToC();
+          }
+
+          // Coalesce bursts of resize/fullscreen events into a single report. A
+          // requestAnimationFrame is used while the page is visible; a setTimeout
+          // fallback covers environments/timings where rAF does not run.
+          function scheduleScreenSizeReport() {
+            sizeReportPending = true;
+            if (sizeReportScheduled) {
+              return;
+            }
+            sizeReportScheduled = true;
+            if (typeof requestAnimationFrame === "function") {
+              sizeReportRafId = requestAnimationFrame(
+                runScheduledScreenSizeReport
+              );
+            }
+            // Fallback/backstop: also fires if rAF was throttled (e.g. hidden tab).
+            sizeReportTimeoutId = setTimeout(runScheduledScreenSizeReport, 100);
+          }
+
+          function pauseGame() {
+            if (!gameStarted || gamePaused) {
+              return;
+            }
+            Module.ccall("app_pause", "v");
+            gamePaused = true;
+          }
+
+          function resumeGame() {
+            if (!gameStarted || !gamePaused) {
+              return;
+            }
+            // The latest canvas size must have been reported before the game resumes
+            // so it never renders or maps input against stale dimensions.
+            flushPendingScreenSizeReport();
+            Module.ccall("app_resume", "v");
+            gamePaused = false;
+          }
+          // --- end synchronization chain ---
           var startupTimeStr = "";
           var loadProgressFrac = 0;
           var fakeProgressPercentStart = 80 + Math.random() * 15;
@@ -507,7 +702,7 @@
             let progressElement = document.getElementById("progress");
             if (progressElement) {
               progressElement.value = Math.round(
-                loadProgressFrac * fakeProgressPercentStart,
+                loadProgressFrac * fakeProgressPercentStart
               );
               progressElement.max = 100;
             }
@@ -563,9 +758,9 @@
           }
 
           function getCSSRgb(color) {
-            return `rgb(${Math.round(color[0])}, ${Math.round(
-              color[1],
-            )}, ${Math.round(color[2])})`;
+            return `rgb(${Math.round(color[0])}, ${Math.round(color[1])}, ${Math.round(
+              color[2]
+            )})`;
           }
           let lastGradientStyleStr = "";
           let lastDeepLinkLoadFraction = 0;
@@ -573,9 +768,9 @@
           function getGradientStr(frac) {
             let fromColor = [frac * 0x70, frac * 0xe1, frac * 0xfd];
             let toColor = [frac * 0x00, frac * 0xa2, frac * 0xff];
-            let str = `linear-gradient(135deg, ${getCSSRgb(
-              fromColor,
-            )}, ${getCSSRgb(toColor)})`;
+            let str = `linear-gradient(135deg, ${getCSSRgb(fromColor)}, ${getCSSRgb(
+              toColor
+            )})`;
             return str;
           }
 
@@ -610,9 +805,9 @@
               });
               document.addEventListener("visibilitychange", function () {
                 if (document.visibilityState === "visible") {
-                  Module.ccall("app_resume", "v");
+                  resumeGame();
                 } else {
-                  Module.ccall("app_pause", "v");
+                  pauseGame();
                 }
               });
               console.log("Confirming accept in app");
@@ -622,7 +817,7 @@
                   "set_is_mobile",
                   "v",
                   ["number"],
-                  [matchMedia("(pointer:coarse)").matches],
+                  [matchMedia("(pointer:coarse)").matches]
                 );
               } catch (err4) {}
               gameStarted = true;
@@ -642,7 +837,7 @@
                   additionalInfo += "Could not find Module.asm";
                 }
                 console.log(
-                  `Error when starting game. Try to reload the page. Error message: ${err}. ${additionalInfo}`,
+                  `Error when starting game. Try to reload the page. Error message: ${err}. ${additionalInfo}`
                 );
                 showedStartGameError = true;
               }
@@ -677,10 +872,7 @@
               if (tryStartGameTimeout != null) {
                 clearTimeout(tryStartGameTimeout);
               }
-              tryStartGameTimeout = setTimeout(
-                tryStartGame,
-                startGameAttempts * 100,
-              );
+              tryStartGameTimeout = setTimeout(tryStartGame, startGameAttempts * 100);
               console.log("Not ready to start game yet...");
               return;
             }
@@ -735,35 +927,11 @@
           }
 
           function resizeCanvas(informC) {
-            let iw = window.innerWidth;
-            let ih = window.innerHeight;
-            let canvas = document.getElementById("canvas");
-            let border = document.getElementById("canvas_border");
-            canvas.width = iw * window.devicePixelRatio;
-            canvas.height = ih * window.devicePixelRatio;
-            border.style.marginTop = "0px";
-            let gradient = document.getElementById("gradient");
-            let webViewContent = document.getElementById("webview_content");
-            [gradient, webViewContent].forEach((e) => {
-              if (e) {
-                e.style.left = "0px";
-              }
-            });
-            [canvas, gradient, webViewContent].forEach((e) => {
-              if (e) {
-                e.style.width = iw + "px";
-                e.style.height = ih + "px";
-                e.style.borderRadius = "0px";
-              }
-            });
-            if (informC && gameStarted && requestedCanvas) {
-              Module.ccall(
-                "update_screen_size",
-                "v",
-                ["number", "number", "number"],
-                [canvas.width, canvas.height, window.devicePixelRatio],
-              );
-              updatedScreenSize = true;
+            applyCanvasLayout();
+            if (informC) {
+              // One coalesced report for the whole round of size changes; the actual
+              // ccall only happens when the game has started and the canvas is ready.
+              scheduleScreenSizeReport();
             }
           }
 
@@ -787,28 +955,21 @@
               function () {
                 console.log("postRun() called");
                 document.onfullscreenchange = function () {
-                  setTimeout(function () {
-                    resizeCanvas(true);
-                    if (
-                      document.fullscreenElement &&
-                      gameStarted &&
-                      requestedCanvas
-                    ) {
-                      let canvas = document.getElementById("canvas");
-                      Module.ccall(
-                        "update_screen_size",
-                        "v",
-                        ["number", "number", "number"],
-                        [canvas.width, canvas.height, 1],
-                      );
-                    }
+                  // Fullscreen geometry settles asynchronously. Re-layout and report
+                  // through the same coalesced chain as every other size change; the
+                  // readiness/dedup guards inside ensure a delayed callback can never
+                  // report while the game has not started or the canvas is not ready,
+                  // and never twice for the same geometry (no hard-coded DPR).
+                  if (fullscreenSettleTimeoutId !== null) {
+                    clearTimeout(fullscreenSettleTimeoutId);
+                    fullscreenSettleTimeoutId = null;
+                  }
+                  fullscreenSettleTimeoutId = setTimeout(function () {
+                    fullscreenSettleTimeoutId = null;
+                    flushPendingScreenSizeReport();
                   }, 500);
                 };
-                window.addEventListener(
-                  "resize",
-                  (event) => resizeCanvas(true),
-                  false,
-                );
+                window.addEventListener("resize", (event) => resizeCanvas(true), false);
                 if (theDomLoaded) {
                   resizeCanvas(true);
                 }
@@ -836,14 +997,13 @@
               canvas.addEventListener(
                 "webglcontextlost",
                 function (e) {
-                  alert(
-                    "WebGL context lost. You will need to reload the page.",
-                  );
+                  alert("WebGL context lost. You will need to reload the page.");
                   e.preventDefault();
                 },
-                false,
+                false
               );
               requestedCanvas = true;
+              canvasReady = true;
               return canvas;
             })(),
             setStatus: function (text) {
@@ -897,10 +1057,7 @@
 
           function postStored() {
             for (var i = 0; i < storedScripts.length; i++) {
-              webViewIframe.contentWindow.postMessage(
-                "eval:" + storedScripts[i],
-                "*",
-              );
+              webViewIframe.contentWindow.postMessage("eval:" + storedScripts[i], "*");
             }
             storedScripts = [];
           }
@@ -926,7 +1083,7 @@
                 webviewDomLoaded = false;
                 webViewIframe.contentWindow.removeEventListener(
                   "DOMContentLoaded",
-                  onWebviewDomContentLoaded,
+                  onWebviewDomContentLoaded
                 );
                 content.removeChild(webViewIframe);
               }
@@ -959,7 +1116,7 @@
               webviewDomLoaded = false;
               webViewIframe.contentWindow.addEventListener(
                 "DOMContentLoaded",
-                onWebviewDomContentLoaded,
+                onWebviewDomContentLoaded
               );
               webViewIframe.contentWindow.document.write(html);
               webViewIframe.contentWindow.document.close();
@@ -973,10 +1130,7 @@
               if (!webviewDomLoaded) {
                 storedScripts.push(jsString);
               } else {
-                webViewIframe.contentWindow.postMessage(
-                  "eval:" + jsString,
-                  "*",
-                );
+                webViewIframe.contentWindow.postMessage("eval:" + jsString, "*");
               }
             } catch (err) {
               webViewError("unknown", err);
@@ -1040,9 +1194,8 @@
 
           function adInterstitialLoad() {
             setTimeout(
-              () =>
-                Module.ccall("ad_interstitial_on_loaded", "v", ["number"], [1]),
-              100,
+              () => Module.ccall("ad_interstitial_on_loaded", "v", ["number"], [1]),
+              100
             );
           }
 
@@ -1053,7 +1206,7 @@
           function adRewardedLoad() {
             setTimeout(
               () => Module.ccall("ad_rewarded_on_loaded", "v", ["number"], [1]),
-              100,
+              100
             );
           }
 
