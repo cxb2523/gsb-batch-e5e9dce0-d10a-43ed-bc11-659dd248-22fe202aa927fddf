@@ -328,7 +328,7 @@ button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
     <ul>
       <li>New here? Press <b>Tutorial</b> above for a short guided practice game.</li>
       <li>Click one of your provinces, then a highlighted neighbour, to move or attack.</li>
-      <li>Right-click a distant province to march there by the shortest route, turn after turn.</li>
+      <li>Right-click a distant province to march there by the shortest route, one province per turn, turn after turn — even across the enemy phase of a war turn. Cancelling a march also withdraws its pending order, and the action it cost is not refunded.</li>
       <li>Gather all armies in one province, or give realm-wide orders, with one click.</li>
       <li>Recruit soldiers and develop provinces with gold.</li>
       <li>Open a foreign province to declare war, make peace or seek an alliance.</li>
@@ -555,6 +555,7 @@ function eliminate(x, by, gaveUp) {
   for (const k of [...G.allies]) if (Math.floor(k / NC) === x || k % NC === x) G.allies.delete(k);
   for (const k of [...G.truces.keys()]) if (Math.floor(k / NC) === x || k % NC === x) G.truces.delete(k);
   G.orders = G.orders.filter(o => o.c !== x);
+  if (x === G.player) G.marches = [];   // a fallen nation has no armies left on the road
   note(gaveUp ? `<b>${cname(x)}</b> capitulated to <b>${cname(by)}</b>.` : `<b>${cname(x)}</b> has been conquered by <b>${cname(by)}</b>.`, x === G.player ? 'war' : (by === G.player ? 'good' : ''));
 }
 const DP_MAX = 5;   // diplomacy points: a slow resource, spent on improving relations
@@ -616,6 +617,7 @@ function aiPeace(a, b) {   // two AI nations end a war: the weaker side may pay
 
 // ============================================================ movement and battle
 let flashes = [], tally = { won: 0, lost: 0 };
+let movedMarches = new Set();   // ids of the marches whose pending order actually moved men in the last resolveMoves
 function capture(t, c) {
   const prev = G.owner[t]; if (c === G.player) tally.won++; if (prev === G.player) tally.lost++;
   G.owner[t] = c; G.stab[t] = 40; G.pop[t] *= 0.97; G.pend[t] = 0; G.fleet[t] = 0; G.pendF[t] = 0; G.devT[t] = 0;
@@ -677,12 +679,14 @@ function navalClash(c, t, g) {
   }
 }
 function resolveMoves() {
+  movedMarches = new Set();
   const arr = new Map();
   for (const o of G.orders) {
     if (!G.alive[o.c] || G.owner[o.from] !== o.c) continue;
     const n = Math.min(o.n, G.army[o.from]), sh = o.naval ? Math.min(o.ships, G.fleet[o.from]) : 0;
     if (o.naval ? sh <= 0 : n <= 0) continue;
     G.army[o.from] -= n; G.fleet[o.from] -= sh;
+    if (o.m != null && n > 0) movedMarches.add(o.m);   // this march's men really left: it may advance one province
     if (!arr.has(o.to)) arr.set(o.to, new Map());
     const m = arr.get(o.to); if (!m.has(o.c)) m.set(o.c, { c: o.c, n: 0, src: [], sea: true, ships: 0, fsrc: [] });
     const g = m.get(o.c); g.n += n; if (n) g.src.push([o.from, n]); g.ships += sh; if (sh) g.fsrc.push([o.from, sh]);
@@ -740,19 +744,36 @@ function instantMove(f, d, n) {
 function startMarch(from, dest, n, path, free) {
   const pl = G.player, ord = { c: pl, from, to: path[1], n };
   if (free) ord.free = true;
-  if (path.length > 2) { const id = G.mid++; ord.m = id; G.marches.push({ id, at: from, next: path[1], dest, n, path, sent: true }); }
+  if (path.length > 2) {
+    const id = G.mid++;
+    ord.m = id;
+    G.marches.push({ id, at: from, next: path[1], dest, n, path: path.slice(), sent: true, attack: G.owner[dest] !== pl });
+  }
   G.orders.push(ord);
 }
+// Reconcile marches with the moves just resolved. Idempotent: it must be safe to call both when the
+// player's part ends and again after the enemy part, so a march advances at most one province per turn.
 function updateMarches() {
   const pl = G.player, keep = [];
-  if (pl >= 0 && G.alive[pl]) for (const m of G.marches) {
-    if (!m.sent) { keep.push(m); continue; }
-    if (G.owner[m.next] === pl) {
-      m.at = m.next; m.n = Math.min(m.n, G.army[m.at]);
-      if (m.n <= 0) continue;
-      if (m.at === m.dest) { note(`Your army of ${fmt(m.n)} reached <b>${esc(P[m.dest].name)}</b>.`, 'me'); continue; }
-      keep.push(m);
-    } else note(`The march to <b>${esc(P[m.dest].name)}</b> was stopped at ${esc(P[m.next].name)}.`, 'war');
+  if (pl < 0 || !G.alive[pl]) { G.marches = []; return; }
+  for (const m of G.marches) {
+    m.sent = false;   // the pending order for this march is now spent; planMarches issues the next one
+    if (!movedMarches.has(m.id)) { keep.push(m); continue; }   // its men never left: it waits where it is
+    if (G.owner[m.at] !== pl) {   // the province it set out from was lost meanwhile
+      note(`The march to <b>${esc(P[m.dest].name)}</b> was broken off: ${esc(P[m.at].name)} is no longer yours.`, 'war');
+      continue;
+    }
+    if (G.owner[m.next] !== pl) {   // the step was repulsed, or peace sent the men back: the march ends here
+      note(`The march to <b>${esc(P[m.dest].name)}</b> was stopped at ${esc(P[m.next].name)}.`, 'war');
+      continue;
+    }
+    // the step succeeded: the army is now in m.next (army there already includes it after resolveMoves)
+    m.at = m.next;
+    m.n = Math.min(m.n, G.army[m.at]);
+    while (m.path.length && m.path[0] !== m.at) m.path.shift();   // drop the provinces already walked
+    if (m.n <= 0) { note(`The march to <b>${esc(P[m.dest].name)}</b> ended: no soldiers remain.`, 'war'); continue; }
+    if (m.at === m.dest) { note(`Your army of ${fmt(m.n)} reached <b>${esc(P[m.dest].name)}</b>.`, 'me'); continue; }
+    keep.push(m);
   }
   G.marches = keep;
 }
@@ -760,14 +781,29 @@ function planMarches() {
   const pl = G.player, keep = [];
   if (pl >= 0 && G.alive[pl] && !G.over) for (const m of G.marches) {
     m.sent = false;
-    if (G.owner[m.at] !== pl) continue;
-    const path = pathTo(m.at, m.dest, pl), n = Math.min(m.n, availAt(m.at));
+    if (G.owner[m.at] !== pl) {   // the army's province was lost: nothing left to drive
+      note(`The march to <b>${esc(P[m.dest].name)}</b> was broken off: ${esc(P[m.at].name)} is no longer yours.`, 'war');
+      continue;
+    }
+    if (m.attack && G.owner[m.dest] === pl) {   // the target was taken (by you or someone else): the march's job is done
+      note(`The march to <b>${esc(P[m.dest].name)}</b> was called off: that province is now yours.`, 'me');
+      continue;
+    }
+    const path = pathTo(m.at, m.dest, pl);
     if (!path) { note(`No route is left to <b>${esc(P[m.dest].name)}</b>. The march was called off.`, 'war'); continue; }
-    if (n <= 0) continue;
+    const n = Math.min(m.n, availAt(m.at));
+    if (n <= 0) { note(`The march to <b>${esc(P[m.dest].name)}</b> was called off: no soldiers remain at ${esc(P[m.at].name)}.`, 'war'); continue; }
     m.path = path; m.next = path[1]; m.n = n; m.sent = true;
-    G.orders.push({ c: pl, from: m.at, to: m.next, n, m: m.id, free: true }); keep.push(m);
+    G.orders.push({ c: pl, from: m.at, to: m.next, n, m: m.id, free: true });
+    keep.push(m);
   }
   G.marches = keep;
+}
+// Cancelling a march always removes the march and its pending order together. The action point spent
+// when it was ordered is never refunded: only free continuation orders (and plain orders) give it back.
+function cancelMarch(id) {
+  G.marches = G.marches.filter(x => x.id !== id);
+  G.orders = G.orders.filter(x => x.m !== id);
 }
 function gatherAll(dest) {
   const pl = G.player; let cnt = 0, men = 0;
@@ -921,8 +957,9 @@ function endTurn() {
   if (g.phase !== 1) {
     pendingEvents = []; tally = { won: 0, lost: 0 };
     resolveMoves();   // your armies move and fight
+    updateMarches();   // marches advance their single step (or stop); idempotent if called again later
     if (twoPhase) {   // at war the enemy now waits: do what you like, then press End turn to let it answer
-      g.phase = 1; updateMarches(); mapDirty = true; save(); refresh();
+      g.phase = 1; mapDirty = true; save(); refresh();
       toast('Your moves are carried out. Now the enemy moves when you press End turn. Recruit, build or talk first.');
       if (tally.won || tally.lost) toast(`${tally.won ? tally.won + (tally.won > 1 ? ' provinces' : ' province') + ' captured' : ''}${tally.won && tally.lost ? ', ' : ''}${tally.lost ? tally.lost + (tally.lost > 1 ? ' provinces' : ' province') + ' lost' : ''}.`);
       return;
@@ -1019,10 +1056,24 @@ function serialize() {
 function restore(s, slot) {
   if (!s || s.v !== 2 || s.np !== NP || s.nc !== NC) return false;
   lastDemand.clear();
+  // Marches are saved mid-turn. Reset the "sent" flag so a restored march is never reconciled twice,
+  // drop malformed entries, and strip pending orders whose march no longer exists (or the other way
+  // round), so loading never moves men twice or conjures a second army out of a stale order.
+  const marches = (s.marches || []).filter(m => m && m.id != null && m.at >= 0 && m.dest >= 0 && Array.isArray(m.path) && m.path.length >= 2)
+    .map(m => ({ id: m.id, at: m.at, next: m.next != null ? m.next : m.path[1], dest: m.dest, n: Math.max(0, m.n | 0), path: m.path.slice(), sent: false, attack: !!m.attack }));
+  const marchIds = new Set(marches.map(m => m.id));
+  const orders = (s.orders || []).filter(o => o && o.from >= 0 && o.to >= 0 && (o.m == null || marchIds.has(o.m)));
+  if (s.phase === 1) for (const m of marches) {
+    const k = orders.findIndex(o => o.m === m.id);
+    if (k < 0) continue;
+    // phase 1 means the move phase already ran: its army already advanced, so the order is spent
+    orders.splice(k, 1);
+  }
   G = { turn: s.turn, player: s.player, mp: s.mp, over: s.over, won: s.won, spectate: s.spectate, slot: slot != null ? slot : (s.slot >= 0 ? s.slot : 0),
     owner: Int16Array.from(s.owner), army: Int32Array.from(s.army), fleet: s.fleet ? Int16Array.from(s.fleet) : new Int16Array(NP), pendF: s.pendF ? Int16Array.from(s.pendF) : new Int16Array(NP), dev: Uint8Array.from(s.dev), devT: s.devT ? Uint8Array.from(s.devT) : new Uint8Array(NP), stab: Uint8Array.from(s.stab),
     pop: Float32Array.from(s.pop), pend: Int32Array.from(s.pend), recd: Int32Array.from(s.recd), gold: Float64Array.from(s.gold), alive: Uint8Array.from(s.alive), cap: Int16Array.from(s.cap),
-    aggr: Float32Array.from(s.aggr), prov0: Int16Array.from(s.prov0), rel: Int8Array.from(s.rel), wars: new Map(s.wars), allies: new Set(s.allies), truces: new Map(s.truces), orders: s.orders || [], log: s.log || [], marches: s.marches || [], mid: s.mid || 1, dp: s.dp != null ? s.dp : 1, phase: s.phase || 0, lostCap: s.lostCap ? Uint8Array.from(s.lostCap) : new Uint8Array(NC) };
+    aggr: Float32Array.from(s.aggr), prov0: Int16Array.from(s.prov0), rel: Int8Array.from(s.rel), wars: new Map(s.wars), allies: new Set(s.allies), truces: new Map(s.truces), orders, log: s.log || [], marches, mid: s.mid || 1, dp: s.dp != null ? s.dp : 1, phase: s.phase || 0, lostCap: s.lostCap ? Uint8Array.from(s.lostCap) : new Uint8Array(NC) };
+  movedMarches = new Set();   // nothing has moved yet in this restored session
   return true;
 }
 
@@ -1431,7 +1482,7 @@ function renderPanel() {
         <p class="hint" id="mvo">${instantOK(m.from, m.dest) ? 'Your army joins the front line at once.' : far ? `${turns} turns by the shortest route. The army moves one province each turn on its own${G.owner[m.dest] !== pl ? ' and attacks what stands in its way' : ''}.` : att ? oddsText(i, m.to, m.n) + (P[i].isSea.has(m.to) ? ' · sea landing, attack −25%' : '') + ' · defenders ' + fmt(G.army[m.to]) : 'Arrives at the end of the turn.'}</p>
         <div class="row"><button class="btn brass" data-a="mvok">${instantOK(m.from, m.dest) ? 'Move now' : far ? 'Order march' : att ? 'Order attack' : 'Order move'} (1 action)</button><button class="btn" data-a="mvno">Cancel</button></div></div>`;
     } else {
-      h += `<p class="hint">${G.phase === 1 ? 'Enemy phase: you can still recruit and reinforce the front line from next door, at once. Other moves go one province per turn. Attacks wait for your next move. Press End turn to let the enemy move.' : UI.pickFrom === i ? 'Now click the destination province on the map.' : av > 0 ? `${fmt(av)} soldiers free. Click a highlighted neighbour, or right-click any province to march there.` : 'No free soldiers here.'}</p>
+      h += `<p class="hint">${G.phase === 1 ? 'Enemy phase: marches under way hold their position and do not move again. You can still recruit and reinforce the front line from next door, at once. Other moves go one province per turn. Attacks wait for your next move. Press End turn to let the enemy move.' : UI.pickFrom === i ? 'Now click the destination province on the map.' : av > 0 ? `${fmt(av)} soldiers free. Click a highlighted neighbour, or right-click any province to march there.` : 'No free soldiers here.'}</p>
         <div class="row"><button class="btn sm" data-a="march" ${av > 0 ? '' : 'disabled'}>March to a distant province</button><button class="btn sm" data-a="gather">Gather all armies here · 2 actions</button></div>${P[i].lane.length ? `<div class="row"><button class="btn sm" data-a="naval" ${availShips(i) > 0 && G.phase !== 1 ? '' : 'disabled'}>Naval invasion · ${availShips(i)} ${availShips(i) === 1 ? 'ship' : 'ships'} free</button></div>` : ''}`;
     }
     const rm = Math.min(recruitMax(i), Math.floor(Math.max(0, G.gold[pl]) * 100 / 100) * 100);
@@ -1491,8 +1542,8 @@ $('panel').addEventListener('click', e => {
   else if (a === 'naval') { UI.pickNaval = i; UI.pickFrom = -1; UI.move = null; cv.classList.add('aim'); toast('Click a highlighted coast to sail to. Esc cancels.'); }
   else if (a === 'shok') { const n = +$('sh').value, c = n * SHIP_COST; if (G.gold[pl] < c || !spend(1)) return; G.gold[pl] -= c; G.fleet[i] += n; toast(`${n} ${n > 1 ? 'ships are' : 'ship is'} ready now.`); }
   else if (a === 'mvno') UI.move = null;
-  else if (a === 'del') { const q = G.orders[+b.dataset.k]; if (!q) return; if (q.m) G.marches = G.marches.filter(x => x.id !== q.m); G.orders.splice(+b.dataset.k, 1); if (!q.free) G.mp = Math.min(maxMP(pl), G.mp + 1); }
-  else if (a === 'mdel') { const id = +b.dataset.k; G.marches = G.marches.filter(x => x.id !== id); G.orders = G.orders.filter(x => x.m !== id); }
+  else if (a === 'del') { const k = +b.dataset.k, q = G.orders[k]; if (!q) return; if (q.m != null) cancelMarch(q.m); else G.orders.splice(k, 1); if (q.m == null && !q.free) G.mp = Math.min(maxMP(pl), G.mp + 1); }   // cancelling a march never refunds the action it cost
+  else if (a === 'mdel') { const id = +b.dataset.k; const before = G.marches.length; cancelMarch(id); if (G.marches.length !== before) toast('March cancelled with its pending order. Spent actions are not refunded.'); }
   else if (a === 'march') { UI.pickFrom = i; UI.move = null; cv.classList.add('aim'); toast('Click the destination province. Esc cancels.'); }
   else if (a === 'gather') { if (!spend(2)) return; const r = gatherAll(i); if (!r.cnt) { G.mp += 2; toast('No other free armies can reach this province.'); } else toast(`${r.cnt} ${r.cnt > 1 ? 'armies' : 'army'} (${fmt(r.men)} soldiers) set out for ${P[i].name}.`); }
   else if (a === 'rcok') { const n = +$('rc').value; if (n / 100 > G.gold[pl] + 1e-6) return; if (!spend(1)) return; G.gold[pl] -= n / 100; G.army[i] += n; G.recd[i] += n; G.pop[i] -= n / 1e6; toast(`${fmt(n)} recruits are ready now.`); }
@@ -1747,7 +1798,8 @@ function start(data) {
 if (window.claude && window.claude.hot) { try { window.claude.hot.snapshot(() => (G && !UI.picking ? { save: serialize() } : {})); } catch (e) {} }
 if (window.claude && window.claude.hot && window.claude.hot.ready) window.claude.hot.ready(start); else start((window.claude && window.claude.hot && window.claude.hot.data) || {});
 UI.pickFrom = -1;
-window.__game = { get G() { return G; }, get T() { return T; }, STEPS, tutGo, UI, P, CN, endTurn, clickProv, view, byId };
+window.__game = { get G() { return G; }, get T() { return T; }, STEPS, tutGo, UI, P, CN, D, endTurn, clickProv, view, byId,
+  newGame, startMarch, updateMarches, planMarches, resolveMoves, cancelMarch, pathTo, ownPath, serialize, restore, saveTo, readSlot, atWar, declareWar, makePeace, note, spend };
 
 </script>
 </body>
