@@ -264,7 +264,7 @@ rune.raycast.World.prototype.pick = function(x, y, dx, dy, range) {
             continue;
         }
         var distance = door.getRayDistance(x, y, dx, dy);
-        if (distance >= 0 && (distance < hit.distance || (!hit.hit && distance === hit.distance))) {
+        if (distance > 0.0001 && (distance < hit.distance || (!hit.hit && distance === hit.distance))) {
             hit.hit = true;
             hit.distance = distance;
             target = door;
@@ -760,7 +760,10 @@ rune.raycast.World.prototype.castView = function(x, y, dx, dy, range, output) {
             continue;
         }
         var distance = door.getRayDistance(x, y, dx, dy);
-        if (distance < 0 || distance > hit.distance || (hit.hit && distance === hit.distance)) {
+        // A zero or negative distance places the camera on or behind the
+        // doorway plane; projecting it would fill the view with a wall at
+        // depth zero instead of the room the observer is standing in.
+        if (distance <= 0.0001 || distance > hit.distance || (hit.hit && distance === hit.distance)) {
             continue;
         }
         var px = x + dx * distance;

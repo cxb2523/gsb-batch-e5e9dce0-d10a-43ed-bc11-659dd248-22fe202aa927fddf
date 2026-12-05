@@ -190,6 +190,22 @@ rune.raycast.Viewport.prototype.isVisible = function(object) {
 //------------------------------------------------------------------------------
 
 /**
+ * Invalidates the per-column render caches in addition to the normal display
+ * cache. Resizing the viewport, moving it through the display hierarchy or any
+ * other breakCache() trigger therefore cannot leave depth entries from an old
+ * resolution or an earlier door state behind for a later frame to read.
+ *
+ * @returns {undefined}
+ * @inheritDoc
+ */
+rune.raycast.Viewport.prototype.breakCache = function() {
+    rune.display.DisplayObject.prototype.breakCache.call(this);
+    if (this.m_depth != null) {
+        this.m_depth.length = 0;
+    }
+};
+
+/**
  * Invalidates projection without updating the observed world or camera.
  *
  * @param {number} step Elapsed time in milliseconds.
@@ -222,7 +238,9 @@ rune.raycast.Viewport.prototype.render = function() {
 };
 
 /**
- * Releases owned buffers and exclusions, leaving the world and camera intact.
+ * Releases owned buffers, per-column caches, exclusion lists and object
+ * references retained by reusable query results. The caller still owns the
+ * observed world and camera; only this view's references to them are dropped.
  *
  * @returns {undefined}
  * @inheritDoc
@@ -232,6 +250,7 @@ rune.raycast.Viewport.prototype.dispose = function() {
     this.m_surfaceCache = null;
     this.m_disposeSurfaceBuffer();
     this.m_depth = null;
+    this.m_hit = null;
     this.world = null;
     this.camera = null;
     rune.display.DisplayObject.prototype.dispose.call(this);
