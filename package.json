@@ -1,0 +1,19 @@
+{
+  "name": "immersive-ticket-booking-experience",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Cinema seat booking with a live 3D view from your seat, built with Three.js.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build --base=./",
+    "preview": "vite preview --base=./"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  },
+  "license": "MIT"
+}

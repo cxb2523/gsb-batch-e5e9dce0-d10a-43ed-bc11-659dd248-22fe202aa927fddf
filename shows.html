@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Avengers: Doomsday — Showtimes & best seats in Mumbai</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<meta name="description" content="Find showtimes and the best available seats for Avengers: Doomsday across Mumbai." />
+<link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+</head>
+<body>
+<header class="top">
+  <button class="crumb" id="allMovies"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>All movies</button>
+  <button class="city" id="city" aria-label="City: Mumbai"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s7-6.2 7-12a7 7 0 10-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>Mumbai<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+</header>
+
+<main class="wrap">
+  <!-- Movie header -->
+  <section class="hero">
+    <div class="poster" id="poster"><img src="./assets/movie-poster.avif" alt="Avengers: Doomsday poster" /><img class="clip" id="posterClip" alt="" aria-hidden="true" /></div>
+    <div class="info">
+      <h1 id="title"></h1>
+      <p class="sub" id="sub"></p>
+      <p class="meta"><span class="cert" id="cert"></span><span id="runtime"></span><span class="dot">·</span><span id="genres"></span></p>
+      <p class="likes"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg><span id="likes"></span></p>
+    </div>
+    <aside class="stats" id="stats" aria-label="Today at a glance"></aside>
+  </section>
+
+  <!-- Mobile: one-line summary that opens the picker -->
+  <button class="summary" id="summary" aria-haspopup="dialog"><span id="summaryText"></span><span class="edit">Edit</span></button>
+
+  <!-- Desktop: date strip -->
+  <div class="dates" id="dates" role="radiogroup" aria-label="Date"></div>
+
+  <div class="bar">
+    <div class="seg" role="tablist" aria-label="View">
+      <button role="tab" data-tab="best" aria-selected="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8L19 13M17.8 6.2L19 5M3 21l9-9M12.2 6.2L11 5"/></svg>Best seats</button>
+      <button role="tab" data-tab="all" aria-selected="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>All shows</button>
+    </div>
+    <div class="periods" id="periods" role="radiogroup" aria-label="Time of day"></div>
+    <button class="filterbtn" id="filterBtn" aria-label="Filters" aria-haspopup="dialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
+  </div>
+
+  <div class="filters">
+    <div class="dd" data-dd="lang"></div>
+    <div class="dd" data-dd="format"></div>
+    <div class="dd hide-m" data-dd="sort"></div>
+    <label class="search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="q" type="search" placeholder="Search cinemas" aria-label="Search cinemas" /></label>
+  </div>
+
+  <div class="body">
+    <aside class="side" id="side" aria-label="Seat preferences"></aside>
+    <section class="results" aria-live="polite">
+      <p class="status" id="status"></p>
+      <div class="list" id="list"></div>
+    </section>
+  </div>
+</main>
+
+<!-- Bottom sheets (phones) -->
+<div class="sheet" id="sheetPick" role="dialog" aria-modal="true" aria-label="Date, time and seats"><div class="panel">
+  <div class="grab"></div><h3>Date, time & seats</h3>
+  <div class="dates m" id="datesM"></div>
+  <div class="periods m" id="periodsM"></div>
+  <div class="row-m"><span>Seats together</span><div class="stepper" id="stepM"></div></div>
+  <button class="done" data-close>Show results</button>
+</div></div>
+<div class="sheet" id="sheetFilter" role="dialog" aria-modal="true" aria-label="Filters"><div class="panel">
+  <div class="grab"></div><h3>Filters</h3>
+  <div id="sideM"></div>
+  <div class="dd" data-dd="sort"></div>
+  <button class="done" data-close>Show results</button>
+</div></div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script type="module" src="./src/shows/main.js"></script>
+</body>
+</html>

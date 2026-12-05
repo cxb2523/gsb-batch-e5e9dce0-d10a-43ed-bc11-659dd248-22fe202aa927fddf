@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Avengers: Doomsday — Select seats</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<meta name="description" content="An immersive cinema seat-booking prototype: pick seats and see the real view from them in a 3D hall before you pay." />
+<meta property="og:title" content="Immersive ticket booking — see your view before you book" />
+<meta property="og:description" content="Seat map + live 3D cinema hall preview, built with Three.js." />
+<!-- Add a 1200×630 screenshot as public/social-preview.jpg and uncomment for link previews:
+<meta property="og:image" content="./social-preview.jpg" />
+<meta name="twitter:card" content="summary_large_image" /> -->
+<link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+<!-- Critical styles, applied before any script loads: the DOOM AWAITS loader covers the screen
+     from the first paint, and the rest of the page stays hidden until the full stylesheet is in. -->
+<style>
+  html,body{margin:0;background:#000;color:#eef3f0}
+  #load{position:fixed;inset:0;z-index:50;background:#000;display:grid;place-items:center;transition:opacity .9s}
+  #load div{font-family:Cinzel,'Trajan Pro',Georgia,serif;font-size:13px;letter-spacing:.5em;color:#6b716d}
+  body:not(.styled) > :not(#load){visibility:hidden}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="load"><div>DOOM AWAITS</div></div>
+
+<!-- Seat map panel -->
+<aside id="panel">
+  <div id="grab" role="button" tabindex="0" aria-label="Expand or collapse the seat map"></div>
+  <div class="ph">
+    <div class="top">
+      <button class="back" aria-label="Back"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <div class="ttl">
+        <h1>Avengers: Doomsday</h1>
+        <p>Aurora Cinemas · Lower Parel · Audi 3</p>
+      </div>
+      <span class="tag">UA16+</span>
+    </div>
+    <div class="meta">
+      <div class="dpill"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><b>Fri, 18 Dec</b></div>
+      <div class="stepper sm" id="stepC"></div>
+    </div>
+    <div class="chips" id="times"></div>
+  </div>
+
+  <div class="mapwrap" id="mapwrap">
+    <div class="screen">
+      <svg viewBox="0 0 300 24" preserveAspectRatio="none"><path d="M2 20 Q150 -6 298 20" fill="none" stroke="#9a9aa6" stroke-width="2.4" stroke-linecap="round"/></svg>
+      <span>SCREEN THIS WAY</span>
+    </div>
+    <p class="sr" id="maphelp">Seat map. Use the arrow keys to move between seats and Enter to select.</p>
+    <div id="map" role="group" aria-label="Seats" aria-describedby="maphelp"></div>
+    <div class="legend"><span><i></i>Available</span><span><i class="lb"></i>Bestseller</span><span><i class="lt"></i>Sold</span><span><i class="ly"></i>Selected</span></div>
+  </div>
+  <div id="mini" aria-label="Seat map overview"><canvas id="miniC"></canvas><div id="miniV"></div></div>
+
+  <div class="foot">
+    <div id="ups"></div>
+    <button class="bestbar" id="bBest"></button>
+    <div class="sum" id="sum" aria-live="polite"></div>
+    <div class="btns">
+      <button class="bt sec" id="bPrev"><span class="cubewrap" aria-hidden="true" style="width:24px"><span class="hop"><span class="swirl"><svg viewBox="0 0 64 64"><defs><linearGradient id="sw1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#23905F" stop-opacity="0"/><stop offset="1" stop-color="#23905F"/></linearGradient><linearGradient id="sw2" x1="1" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#e6e9e7" stop-opacity="0"/><stop offset="1" stop-color="#e6e9e7" stop-opacity=".8"/></linearGradient></defs><path d="M40.0 32.0 L40.3 33.2 L40.5 34.4 L40.5 35.8 L40.2 37.1 L39.8 38.5 L39.1 39.8 L38.1 41.1 L37.0 42.2 L35.7 43.2 L34.1 44.1 L32.4 44.7 L30.6 45.0 L28.7 45.1 L26.8 44.9 L24.8 44.4 L22.9 43.7 L21.0 42.6 L19.3 41.2 L17.8 39.5 L16.5 37.6 L15.4 35.5 L14.7 33.2 L14.3 30.8 L14.2 28.2 L14.5 25.6 L15.2 23.1 L16.2 20.6 L17.7 18.2 L19.5 16.0 L21.6 14.0 L24.1 12.4 L26.8 11.0 L29.7 10.1 L32.8 9.6 L36.0 9.5 L39.2 9.8 L42.4 10.7 L45.5 12.0 L48.4 13.7 L51.2 15.9" stroke="url(#sw1)"/><path d="M24.0 32.0 L23.7 30.8 L23.5 29.6 L23.5 28.2 L23.8 26.9 L24.2 25.5 L24.9 24.2 L25.9 22.9 L27.0 21.8 L28.3 20.8 L29.9 19.9 L31.6 19.3 L33.4 19.0 L35.3 18.9 L37.2 19.1 L39.2 19.6 L41.1 20.3 L43.0 21.4 L44.7 22.8 L46.2 24.5 L47.5 26.4 L48.6 28.5 L49.3 30.8 L49.7 33.2 L49.8 35.8 L49.5 38.4 L48.8 40.9 L47.8 43.4 L46.3 45.8 L44.5 48.0 L42.4 50.0 L39.9 51.6 L37.2 53.0 L34.3 53.9 L31.2 54.4 L28.0 54.5 L24.8 54.2 L21.6 53.3 L18.5 52.0 L15.6 50.3 L12.8 48.1" stroke="url(#sw2)"/></svg></span><span class="g3d"><svg class="front" viewBox="0 0 22 10"><defs><linearGradient id="lens" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a4a42"/><stop offset=".55" stop-color="#121815"/><stop offset="1" stop-color="#23905F" stop-opacity=".7"/></linearGradient></defs><path d="M1 2.2h20M1 2.2c0 4 .6 6 4.6 6s4.4-2.6 4.6-4.4h1.6c.2 1.8.6 4.4 4.6 4.4S21 6.2 21 2.2" fill="url(#lens)" stroke="#e6e9e7" stroke-width="1.2" stroke-linejoin="round"/><path d="M3 3.6l2.2 2.4M14.2 3.6l2.2 2.4" stroke="rgba(255,255,255,.45)" stroke-width=".7" stroke-linecap="round"/></svg><i class="arm l"></i><i class="arm r"></i></span></span></span>Preview</button>
+      <button class="bt pri" id="bBook"></button>
+    </div>
+  </div>
+</aside>
+
+<button id="snd" aria-pressed="false" aria-label="Turn sound on"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4z"/><path class="w" d="M16 9l5 6M21 9l-5 6"/></svg><span>Sound off</span></button>
+<div class="hint">Hover a seat to see its view · <kbd>Drag</kbd> to look around</div>
+
+<!-- Immersive preview overlay -->
+<div id="pv">
+  <div class="pvtop">
+    <div><h2>Avengers: Doomsday</h2><p id="pvsub"></p></div>
+    <div class="stepper ia" id="stepB"></div>
+  </div>
+  <div class="look" id="look">Drag to look around</div>
+  <div class="pvbot ia">
+    <div id="ups2"></div>
+    <div class="stripwrap">
+      <div class="strip" id="strip"></div>
+      <div class="rowtag" id="rowtag"></div>
+      <div class="rowarrows"><button id="rUp" aria-label="Row nearer the screen"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M6 15l6-6 6 6"/></svg></button><button id="rDn" aria-label="Row further back"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M6 9l6 6 6-6"/></svg></button></div>
+    </div>
+    <div class="sum" id="sum2"></div>
+    <div class="btns">
+      <button class="bt sec" id="bSeats"><svg width="20" height="16" viewBox="0 0 30 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12V6.5A2.5 2.5 0 016.5 4h4A2.5 2.5 0 0113 6.5V12"/><path d="M17 12V6.5A2.5 2.5 0 0119.5 4h4A2.5 2.5 0 0126 6.5V12"/><path d="M2 11v6h26v-6"/><path d="M15 11v6"/><path d="M5 17v3M25 17v3"/></svg>Seats</button>
+      <button class="bt pri" id="bBook2"></button>
+    </div>
+  </div>
+</div>
+
+<div class="tip" id="tip"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="sheet"><div class="card" id="card"></div></div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
