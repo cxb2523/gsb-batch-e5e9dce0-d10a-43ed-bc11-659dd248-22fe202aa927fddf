@@ -21,20 +21,69 @@ import { builtinFootPlant } from './motion-catalog.ts';
 import { measureStride } from './stride-measurement.ts';
 
 type Source = {
+    /** Cache key covering every parameter that determines the sampled source bone pose. */
+    key: string;
     instance: ModelInstance;
     motion: ModelMotion;
     skeleton: HumanoidSkeleton;
-    sampled: string;
+    /** Pose currently baked into the shared source bones; null after a reference reset or calibration burst. */
+    sampleTag: string | null;
     duration: number;
+};
+type Binding = {
+    key: string;
+    source: Source;
+    transfer: HumanoidRetarget;
 };
 type Target = {
     skeleton: HumanoidSkeleton;
     referenceKey: string;
-    bindings: Map<string, HumanoidRetarget>;
+    bindings: Map<string, Binding>;
     grounding?: FootGrounding;
     contact?: FootGroundingState;
     plants?: FootPlantState[];
 };
+
+/** Canonical JSON so equal parameter objects with a different key order resolve to one cache key. */
+function canonicalJson(value: unknown): string {
+    const normalize = (input: unknown): unknown => {
+        if (Array.isArray(input)) return input.map(normalize);
+        if (input && typeof input === 'object')
+            return Object.fromEntries(
+                Object.keys(input as Record<string, unknown>)
+                    .sort()
+                    .map((key) => [key, normalize((input as Record<string, unknown>)[key])]),
+            );
+        return input;
+    };
+    return JSON.stringify(normalize(value));
+}
+/**
+ * Every field that changes the pose evaluated on the source skeleton: resource, animation index,
+ * loop, unit calibration, orientation calibration, anatomical rig mapping, source reference pose
+ * and in-place motion displacement. Timeline clocks, path locomotion, grounding, foot plants and
+ * transition blending do not change the source pose, so they never split a shared source.
+ */
+function sourceKeyOf(data: RetargetAnimation): string {
+    return canonicalJson([
+        data.resourceId,
+        data.index,
+        data.loop,
+        data.unitScale,
+        data.orientation,
+        data.rig,
+        data.referencePose ?? null,
+        data.motion ?? null,
+    ]);
+}
+/** The target's authored default pose; changing it invalidates every calibration built against it. */
+function referenceKeyOf(entity: Entity): string {
+    return canonicalJson(entity.external?.defaultPose ?? {});
+}
+/** A source key already fixes index/loop/motion, so the resolved source time completes the sample identity. */
+function sampleTagOf(sourceKey: string, localTime: number): string {
+    return `${sourceKey}\u0000${localTime}`;
+}
 
 /** Scene-owned animation evaluation. Sources may be sampled sequentially, targets never share mutable joints. */
 export class RetargetRuntime {
@@ -67,10 +116,11 @@ export class RetargetRuntime {
                 },
             };
             source = {
+                key,
                 instance,
                 motion,
                 skeleton,
-                sampled: '',
+                sampleTag: null,
                 duration: info.animations.find((a) => a.index === data.index)!.duration,
             };
             this.sources.set(key, source);
@@ -80,31 +130,49 @@ export class RetargetRuntime {
             throw error;
         }
     }
-    private binding(target: Target, data: RetargetAnimation) {
-        // Timeline clocks, foot correction and transition duration do not require another source mannequin.
-        const key = JSON.stringify([
-                data.resourceId,
-                data.index,
-                data.loop,
-                data.unitScale,
-                data.orientation,
-                data.rig,
-                data.referencePose,
-                data.motion,
-            ]),
+    private binding(target: Target, data: RetargetAnimation): Binding {
+        const key = sourceKeyOf(data),
             source = this.source(data, key);
-        let transfer = target.bindings.get(key);
-        if (!transfer) {
-            transfer = new HumanoidRetarget(source.skeleton, target.skeleton);
-            target.bindings.set(key, transfer);
-            source.sampled = ''; // The constructor samples reference poses, invalidating any cached animated state.
+        let binding = target.bindings.get(key);
+        if (!binding) {
+            // The constructor resets both skeletons to their reference poses, so the shared source
+            // no longer holds its last sampled pose. Invalidate it for every target sharing this source.
+            const transfer = new HumanoidRetarget(source.skeleton, target.skeleton);
+            binding = { key, source, transfer };
+            target.bindings.set(key, binding);
+            source.sampleTag = null;
         }
-        return { source, transfer };
+        return binding;
+    }
+    /**
+     * Resolve a binding with a target reference that matches the entity's current default pose.
+     * A changed default pose invalidates the target's calibrations; rebuild them lazily.
+     */
+    private bind(target: Target, entity: Entity, data: RetargetAnimation): Binding {
+        const referenceKey = referenceKeyOf(entity);
+        if (target.referenceKey !== referenceKey) {
+            this.rebuildTarget(target);
+            target.referenceKey = referenceKey;
+        }
+        return this.binding(target, data);
+    }
+    /**
+     * The target's default pose changed: transfers calibrated against the old target reference are
+     * stale. Drop them (rebuilt lazily on the next sample/ground/stride) and invalidate the sampled
+     * state of every related shared source so the next sample cannot reuse a pre-change pose. The
+     * source instance itself stays cached: the target's default pose does not alter the library clip.
+     */
+    private rebuildTarget(target: Target) {
+        for (const key of target.bindings.keys()) {
+            const source = this.sources.get(key);
+            if (source) source.sampleTag = null;
+        }
+        target.bindings.clear();
     }
     register(id: string, entity: Entity, skeleton: HumanoidSkeleton) {
         const target: Target = {
             skeleton,
-            referenceKey: JSON.stringify(entity.external?.defaultPose ?? {}),
+            referenceKey: referenceKeyOf(entity),
             bindings: new Map(),
         };
         for (const clip of entity.clips) if (clip.retarget) this.binding(target, clip.retarget);
@@ -125,19 +193,14 @@ export class RetargetRuntime {
         }
         const target = this.targets.get(id);
         if (!target) throw Error('适配动作的目标骨架尚未准备');
-        const referenceKey = JSON.stringify(entity.external?.defaultPose ?? {});
-        if (target.referenceKey !== referenceKey) {
-            target.bindings.clear();
-            target.referenceKey = referenceKey;
-        }
         const data = clip.retarget!,
-            { source, transfer } = this.binding(target, data);
+            { source, transfer } = this.bind(target, entity, data);
         // Fixed crowd phase only offsets looping clips; one-shot acting keeps its scheduled start and finish.
         const local = retargetClipTime(entity, clip, time, source.duration) + (data.loop ? phase : 0);
-        const sampleKey = `${local}:${data.index}:${data.loop}`;
-        if (source.sampled !== sampleKey) {
+        const tag = sampleTagOf(source.key, local);
+        if (source.sampleTag !== tag) {
             source.motion.sample(data.index, local, data.loop, data.motion);
-            source.sampled = sampleKey;
+            source.sampleTag = tag;
         }
         transfer.apply();
         return true;
@@ -157,7 +220,7 @@ export class RetargetRuntime {
         const clip = entity.clips.find((c) => c.start <= time && time < c.end && c.retarget?.footPlant);
         const anchors: FootAnchor[] = [];
         if (clip && samplePose) {
-            const { source } = this.binding(target, clip.retarget!);
+            const { source } = this.bind(target, entity, clip.retarget!);
             const plans = footPlantPlans(entity, clip, time, source.duration, phase);
             const samplingEntity = footPlantSamplingEntity(entity, clip);
             try {
@@ -196,20 +259,24 @@ export class RetargetRuntime {
             motion: clip.retarget.motion ?? { mode: 'inPlace' as const, node: clip.retarget.rig.bones.hips! },
         };
         // Binding creation can temporarily reset the target, so it belongs inside the protected sampler.
-        let binding: ReturnType<RetargetRuntime['binding']> | undefined;
+        let binding: Binding | undefined;
         const duration = this.load(data.resourceId).inspection.animations.find((a) => a.index === data.index)!.duration;
         try {
             return measureStride(target.skeleton, profile, duration, (phase) => {
-                binding ??= this.binding(target, data);
+                binding ??= this.bind(target, entity, data);
                 binding.source.motion.sample(data.index, phase * duration, true, data.motion);
                 binding.transfer.apply();
             });
         } finally {
-            if (binding) binding.source.sampled = '';
+            // Calibration drives the shared source through many temporary phases without updating the
+            // playback tag. Drop the tag (even on failure) so the next normal sample re-evaluates the
+            // clip at its scheduled time instead of reusing a calibration-phase pose.
+            if (binding) binding.source.sampleTag = null;
         }
     }
     remove(id: string) {
         this.targets.delete(id);
+        // A source is reclaimed only when no remaining target binding references its cache key.
         const used = new Set([...this.targets.values()].flatMap((target) => [...target.bindings.keys()]));
         for (const [key, source] of this.sources)
             if (!used.has(key)) {
