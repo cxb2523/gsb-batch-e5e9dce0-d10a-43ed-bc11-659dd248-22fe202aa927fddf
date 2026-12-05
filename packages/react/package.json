@@ -36,6 +36,7 @@
     "dev": "tsup --watch",
     "build": "tsup",
     "lint": "eslint . --ext ts,tsx",
+    "test": "vitest run",
     "typecheck": "tsc",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -56,10 +57,12 @@
     "eslint-plugin-react": "7.34.1",
     "eslint-plugin-react-hooks": "4.6.0",
     "eslint-plugin-react-refresh": "0.4.6",
+    "jsdom": "25.0.1",
     "prettier": "3.2.5",
     "publint": "0.2.7",
     "tsup": "8.0.2",
     "typescript": "5.4.5",
+    "vitest": "2.1.9",
     "zustand": "5.0.2"
   }
 }

@@ -28,8 +28,47 @@ export const mountJoystickArea = ({
     console.error('JoystickArea: an joystick object is required')
   }
 
+  let disposed = false
+  // Identifies the gesture currently handled by this area. Timers capture the
+  // value they were scheduled under and become no-ops once a new gesture starts.
+  let gestureId = 0
+  // True between touchend and the delayed reset, when the joystick still holds
+  // the finished touch's data but a new touch is allowed to take over.
+  let isEnding = false
+  // Whether this area is the one that started the gesture currently reflected
+  // in the joystick object (used so unmount only clears state it owns).
+  let ownsTouch = false
+  let startedIdentifier: number | null = null
+
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>()
   let resetMovementTimeout: ReturnType<typeof setTimeout> | null = null
   let endResetTimeout: ReturnType<typeof setTimeout> | null = null
+
+  const clearTimer = (timer: ReturnType<typeof setTimeout> | null) => {
+    if (timer) {
+      clearTimeout(timer)
+      pendingTimers.delete(timer)
+    }
+  }
+
+  const clearPendingTimers = () => {
+    pendingTimers.forEach(timer => clearTimeout(timer))
+    pendingTimers.clear()
+    resetMovementTimeout = null
+    endResetTimeout = null
+  }
+
+  const schedule = (callback: () => void, delay: number) => {
+    const timer = setTimeout(() => {
+      pendingTimers.delete(timer)
+      if (disposed) {
+        return
+      }
+      callback()
+    }, delay)
+    pendingTimers.add(timer)
+    return timer
+  }
 
   const resetJoystick = () => {
     if (!joystick) {
@@ -58,9 +97,26 @@ export const mountJoystickArea = ({
 
     const touch = e.changedTouches.item(0)
 
-    if (!touch || !joystick || joystick.identifier != undefined) {
+    if (!touch || !joystick || disposed) {
       return
     }
+
+    // A joystick still marked with an identifier is either mid-gesture or
+    // waiting for its post-touchend reset; in both cases a fresh touch takes
+    // over the joystick, so pending resets from the previous touch are dropped.
+    if (joystick.identifier != undefined && !isEnding) {
+      return
+    }
+
+    clearTimer(endResetTimeout)
+    endResetTimeout = null
+    clearTimer(resetMovementTimeout)
+    resetMovementTimeout = null
+
+    isEnding = false
+    ownsTouch = true
+    startedIdentifier = touch.identifier
+    gestureId += 1
 
     const target = e.target as HTMLElement
     const rect = target.getBoundingClientRect()
@@ -94,7 +150,7 @@ export const mountJoystickArea = ({
   const handleTouchMove = (e: TouchEvent) => {
     e.preventDefault()
 
-    if (!joystick) {
+    if (!joystick || disposed) {
       return
     }
 
@@ -198,9 +254,18 @@ export const mountJoystickArea = ({
 
       onMove?.(joystick)
 
-      resetMovementTimeout && clearTimeout(resetMovementTimeout)
-      resetMovementTimeout = setTimeout(() => {
-        if (joystick && joystick.identifier !== undefined) {
+      const scheduledGestureId = gestureId
+      clearTimer(resetMovementTimeout)
+      resetMovementTimeout = schedule(() => {
+        resetMovementTimeout = null
+        // Only zero movement if this timer still belongs to the active gesture;
+        // a newer touch (or an end/reset) must not have its movement wiped out.
+        if (
+          joystick &&
+          scheduledGestureId === gestureId &&
+          isEnding === false &&
+          joystick.isActive
+        ) {
           joystick.movement.x = 0
           joystick.movement.y = 0
 
@@ -213,7 +278,7 @@ export const mountJoystickArea = ({
   const handleTouchEnd = (e: TouchEvent) => {
     e.preventDefault()
 
-    if (!joystick) {
+    if (!joystick || disposed) {
       return
     }
 
@@ -224,12 +289,31 @@ export const mountJoystickArea = ({
         continue
       }
 
+      const endedGestureId = gestureId
+      const endedIdentifier = touch.identifier
+
+      clearTimer(resetMovementTimeout)
+      resetMovementTimeout = null
+      clearTimer(endResetTimeout)
+      endResetTimeout = null
+
+      isEnding = true
       joystick.movement.x = 0
       joystick.movement.y = 0
 
       onEnd?.(joystick)
 
-      endResetTimeout = setTimeout(() => {
+      endResetTimeout = schedule(() => {
+        endResetTimeout = null
+        // A new touch that started during the delay already advanced gestureId
+        // (or reset the joystick), so this stale reset must be ignored.
+        if (endedGestureId !== gestureId) {
+          return
+        }
+        if (!joystick || joystick.identifier !== endedIdentifier) {
+          return
+        }
+        isEnding = false
         resetJoystick()
         onEnd?.(joystick)
       }, 50)
@@ -244,10 +328,26 @@ export const mountJoystickArea = ({
   element.addEventListener('touchend', handleTouchEnd /*, { passive: false } */)
 
   return () => {
-    resetMovementTimeout && clearTimeout(resetMovementTimeout)
-    endResetTimeout && clearTimeout(endResetTimeout)
+    disposed = true
+    clearPendingTimers()
     element.removeEventListener('touchstart', handleTouchStart)
     element.removeEventListener('touchmove', handleTouchMove)
     element.removeEventListener('touchend', handleTouchEnd)
+
+    // If this area owns the gesture reflected in the joystick, release it
+    // synchronously. Otherwise a remounted area would see a stale identifier
+    // and reject every new touch. No callbacks fire during disposal.
+    if (
+      joystick &&
+      ownsTouch &&
+      startedIdentifier !== null &&
+      joystick.identifier === startedIdentifier
+    ) {
+      resetJoystick()
+    }
+    ownsTouch = false
+    startedIdentifier = null
+    isEnding = false
+    gestureId += 1
   }
 }

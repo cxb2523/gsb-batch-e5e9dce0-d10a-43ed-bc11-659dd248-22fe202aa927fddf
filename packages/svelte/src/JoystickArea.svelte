@@ -21,19 +21,10 @@
   $: modeStore.set(mode), mode
 
   onMount(() => {
-    let unsub = mountJoystickArea({
-      mode: get(modeStore),
-      joystick,
-      maxFollowDistance,
-      maxOriginDistance,
-      onEnd: joystick => dispatch('end', joystick),
-      onMove: joystick => dispatch('move', joystick),
-      onStart: joystick => dispatch('start', joystick),
-      element: divElement,
-    })
+    let unsub: (() => void) | null = null
 
-    const unsubscribeMode = modeStore.subscribe(newMode => {
-      unsub()
+    const mount = (newMode: 'follow' | 'origin' | undefined) => {
+      unsub?.()
       unsub = mountJoystickArea({
         mode: newMode,
         joystick,
@@ -44,10 +35,24 @@
         onStart: joystick => dispatch('start', joystick),
         element: divElement,
       })
+    }
+
+    mount(get(modeStore))
+
+    // Skip the immediate invocation of subscribe() so mounting only happens
+    // once until the mode actually changes.
+    let isFirstRun = true
+    const unsubscribeMode = modeStore.subscribe(newMode => {
+      if (isFirstRun) {
+        isFirstRun = false
+        return
+      }
+      mount(newMode)
     })
 
     return () => {
-      unsub()
+      unsub?.()
+      unsub = null
       unsubscribeMode()
     }
   })

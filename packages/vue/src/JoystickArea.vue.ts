@@ -30,10 +30,12 @@ export const JoystickArea = defineComponent({
   },
   setup(props, { slots, attrs }) {
     const localRef = ref<HTMLDivElement | null>(null)
+    let unsub: (() => void) | null = null
 
-    onMounted(() => {
-      let unsub = mountJoystickArea({
-        mode: props.mode,
+    const mount = (mode: 'follow' | 'origin') => {
+      unsub?.()
+      unsub = mountJoystickArea({
+        mode,
         joystick: props.joystick,
         maxFollowDistance: props.maxFollowDistance,
         maxOriginDistance: props.maxOriginDistance,
@@ -42,26 +44,25 @@ export const JoystickArea = defineComponent({
         onStart: props.onStart as (joystick: Joystick) => void,
         element: localRef.value!,
       })
-      // TODO: watch for changes in other props? joystick, maxFollowDistance, maxOriginDistance
-      watch(
-        () => props.mode,
-        newMode => {
-          unsub()
-          unsub = mountJoystickArea({
-            mode: newMode,
-            joystick: props.joystick,
-            maxFollowDistance: props.maxFollowDistance,
-            maxOriginDistance: props.maxOriginDistance,
-            onEnd: props.onEnd as (joystick: Joystick) => void,
-            onMove: props.onMove as (joystick: Joystick) => void,
-            onStart: props.onStart as (joystick: Joystick) => void,
-            element: localRef.value!,
-          })
-        },
-      )
-      onUnmounted(() => {
-        unsub()
-      })
+    }
+
+    onMounted(() => {
+      mount(props.mode)
+    })
+
+    // TODO: watch for changes in other props? joystick, maxFollowDistance, maxOriginDistance
+    watch(
+      () => props.mode,
+      newMode => {
+        if (localRef.value) {
+          mount(newMode)
+        }
+      },
+    )
+
+    onUnmounted(() => {
+      unsub?.()
+      unsub = null
     })
 
     return () =>
