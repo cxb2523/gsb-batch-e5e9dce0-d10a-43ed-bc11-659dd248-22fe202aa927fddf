@@ -518,6 +518,66 @@ const results = [
     ].filter(Boolean),
   }),
   run({
+    name: 'Paket: STOP sonrası erken START, rutin (boşalt + 60°C) bitmeden yeni paket almaz',
+    seconds: 500,
+    scenario: (sim, t, plc) => {
+      press(sim, t, 'start', 1); keepFed(sim);
+      // fırın sıcak ve içinde paket varken düzenli duruş
+      if (!sim._stopAt && plc.SHRINK.MODE === 1 && sim.shrink.temp > 150
+          && sim.shrink.belt.some(b => b.s < 1.2) && (sim.shrink.inCnt - sim.shrink.outCnt) >= 1) {
+        sim._stopAt = t; sim._inAtStop = sim.shrink.inCnt; sim._tempAtStop = sim.shrink.temp;
+      }
+      if (sim._stopAt) {
+        sim.buttons.stop = t < sim._stopAt + 0.3;
+        // operatör duruştan 3 s sonra START'a tekrar tekrar basıyor; rutin tamamlanana kadar kabul edilmemeli
+        sim.buttons.start = [3, 11, 19, 27, 35, 43, 51, 59].some(j => t >= sim._stopAt + j && t < sim._stopAt + j + 0.4);
+        if (plc.SHRINK.WIND_DOWN) {
+          // mandal aktifken hiç yeni paket tünele girmemeli
+          if (sim.shrink.inCnt > sim._inAtStop) sim._entryWhileLatch = true;
+          if (sim._latchClearTemp == null) sim._latchActive = true;
+        }
+        // mandal kalktığı anın sıcaklığı
+        if (sim._latchActive && !plc.SHRINK.WIND_DOWN && sim._latchClearTemp == null) {
+          sim._latchClearTemp = sim.shrink.temp; sim._latchClearAt = t;
+        }
+      }
+    },
+    expect: (r, sim) => [
+      !sim._stopAt && 'düzenli duruş tetiklenemedi (sıcak + dolu fırın yakalanamadı)',
+      sim._tempAtStop <= 150 && `duruşta fırın yeterince sıcak değildi: ${sim._tempAtStop?.toFixed(0)} °C`,
+      sim._entryWhileLatch && 'soğutma mandalı aktifken yeni paket fırına girdi',
+      sim._latchClearTemp != null && sim._latchClearTemp > 60.5
+        && `mandal ${sim._latchClearTemp.toFixed(1)} °C'de kalktı, 60 °C veya altında olmalıydı`,
+      sim.hr[SHR.inside] !== 0 && `fırında paket kaldı: ${sim.hr[SHR.inside]}`,
+      sim.shrink.temp > 60 && `fırın soğumadı: ${sim.shrink.temp.toFixed(0)} °C`,
+      ((sim.hr[SHR.do] >> 8) & 1) === 1 && 'fan soğumadan durdu',
+    ].filter(Boolean),
+  }),
+  run({
+    name: 'Paket: duruşta sarıcıda bekleyen paket fırın soğutmasını engellemez, START sonrası normal akar',
+    seconds: 620,
+    scenario: (sim, t, plc) => {
+      press(sim, t, 'start', 1); keepFed(sim);
+      if (!sim._stopAt && plc.SHRINK.MODE === 1 && sim.shrink.temp > 150
+          && (sim.shrink.inCnt - sim.shrink.outCnt) >= 1) {
+        sim._stopAt = t;
+      }
+      if (sim._stopAt) {
+        sim.buttons.stop = t < sim._stopAt + 0.3;
+        // soğutma rutinini geçecek kadar geç, geniş aralıklı taze START darbeleri
+        sim.buttons.start = [90, 120, 150, 180].some(j => t >= sim._stopAt + j && t < sim._stopAt + j + 1);
+        if (!plc.SHRINK.WIND_DOWN && sim._clearedAt == null) sim._clearedAt = t;
+        sim._goodAtEnd = sim.kpi.packsGood;
+      }
+    },
+    expect: (r, sim) => [
+      !sim._stopAt && 'düzenli duruş tetiklenemedi',
+      sim._clearedAt == null && 'soğutma mandalı hiç kalkmadı (sarıcı/plaka durumu akışı kilitledi)',
+      r.lostCups > 0 && `${r.lostCups} bardak kayboldu`,
+      (sim._goodAtEnd ?? 0) < 1 && `yeniden başlama sonrası paket akışı toparlanmadı: ${sim._goodAtEnd}`,
+    ].filter(Boolean),
+  }),
+  run({
     name: 'Paket: sıra iticisi takılır → alarm, bardak kaybolmaz',
     seconds: 300,
     scenario: (sim, t) => { press(sim, t, 'start', 1); keepFed(sim); sim.faults.rowStuck = t > 120; },
@@ -1460,6 +1520,123 @@ for (const plcs of ['tek', 'bolunmus']) for (const phase of ['tunnel', 'wrapper'
       traceMatchesSim(sim, mon).err,
     ].filter(Boolean);
   },
+}));
+
+// ===================== Dur–boşalt–yeniden başlama zinciri (kabul senaryoları) =====================
+
+// Duruşta kabul edilmiş, bitmemiş bir robot işi varken paketleme PLC'si sıcak yeniden başlar.
+// Saha robotu işi tutar; yeni PLC saha sensörlerinden (ACK/RES, tutucu, palet konumu) yeniden
+// hizalanır ve hiçbir paket ikinci kez işlenmez.
+results.push(run({
+  name: 'Yeniden başlama: süren robot işi sahadan yeniden hizalanır, aynı paket iki kez işlenmez',
+  seconds: 300, pollMs: 100, lagMs: 100, plcs: 'bolunmus',
+  scenario: (sim, t, plc) => {
+    keepFed(sim); feedPacks(sim, 6);
+    const r = sim.pallet.rob;
+    const saved = sim._retImages?.paketleme;
+    // Yalnızca defterin zaten yerleşmiş paketleri doğruladığı (tutarlı kalıcı görüntü) bir anda,
+    // kabul edilmiş bitmemiş bir işi yakala; ilk levha işinin henüz görüntülenmemiş anını değil.
+    if (!sim._bootAt && r.job && r.ackSeq > r.resSeq && plc.PALLET.BOOK_OK
+        && saved?.RET_MAGIC === 0xa55a && saved.PAL_LAST_SEQ >= 2 && (saved.PAL_COUNT > 0 || saved.PAL_SHEETS >= 1)) {
+      sim._bootAt = t;
+      sim._ackAtBoot = r.ackSeq; sim._resAtBoot = r.resSeq;
+      sim._partAtBoot = r.part?.id ?? null;
+      sim._placeBefore = sim.trace.buf.filter(e => e.type === 'place').length;
+      sim._plcRestart = { role: 'paketleme', retain: true };
+    }
+    const b = sim._bootAt;
+    press(sim, t, 'start', 1, ...(b ? [b + 6] : []));
+    if (b && t > b + 2 && sim._bookReconciled == null && plc.PALLET.BOOK_OK) sim._bookReconciled = t;
+  },
+  expect: (r, sim) => {
+    const place = sim.trace.buf.filter(e => e.type === 'place');
+    const perPack = {};
+    for (const e of place) perPack[e.pack] = (perPack[e.pack] || 0) + 1;
+    const perSlot = {};
+    for (const e of place) perSlot[`${e.pallet}:${e.slot}`] = (perSlot[`${e.pallet}:${e.slot}`] || 0) + 1;
+    const duplicatedPack = Object.entries(perPack).filter(([, n]) => n > 1);
+    const duplicatedSlot = Object.entries(perSlot).filter(([, n]) => n > 1);
+    return [
+      ...palOk(r), ...noAlarms(r),
+      !sim._bootAt && 'kabul edilmiş bitmemiş robot işi yakalanamadı',
+      duplicatedPack.length && `paket(ler) iki kez yerleştirildi: ${JSON.stringify(duplicatedPack)}`,
+      duplicatedSlot.length && `palet slotu iki kez yazıldı: ${JSON.stringify(duplicatedSlot)}`,
+      sim.kpi.robotCrashes > 0 && `${sim.kpi.robotCrashes} robot çarpışması`,
+      sim.kpi.packsDropped > 0 && `${sim.kpi.packsDropped} paket düştü`,
+      // yeniden başlama sonrası üretim ilerledi: en az bir yeni place olayı ve sağlıklı defter
+      place.length <= sim._placeBefore && 'yeniden başlama sonrası robot yeni iş üretmedi',
+      sim._bookReconciled == null && 'defter sahayla yeniden uzlaşmadı (BOOK_OK olmadı)',
+    ].filter(Boolean);
+  },
+}));
+
+// Soğuk açılışta bile (retain yok) saha sensörleri tek doğruluk kaynağıdır: robot iş numarası
+// sahadaki ACK_SEQ'ten senkronize edilir, duruş öncesi önbellekten SEQ/iş numarası taşınmaz.
+results.push(run({
+  name: 'Yeniden başlama: SEQ ve iş numaraları duruş öncesi önbellekten taşınmaz, sahadan senkronize olur',
+  seconds: 260, pollMs: 100, lagMs: 100, plcs: 'bolunmus',
+  scenario: (sim, t, plc) => {
+    keepFed(sim); feedPacks(sim, 6);
+    const r = sim.pallet.rob;
+    if (!sim._bootAt && r.job && r.ackSeq > 0 && plc.PALLET.BOOK_OK) {
+      sim._bootAt = t;
+      sim._fieldAck = r.ackSeq;
+      sim._plcSeqBefore = plc.PALLET.SEQ;
+      sim._plcRestart = { role: 'paketleme', retain: false };   // gerçek soğuk açılış: retain yok
+    }
+    const b = sim._bootAt;
+    press(sim, t, 'start', 1, ...(b ? [b + 6] : []));
+    if (b && t > b + 2 && sim._syncedAt == null && plc.PALLET.SEQ_SYNC) {
+      sim._syncedAt = t; sim._seqAfterSync = plc.PALLET.SEQ;
+    }
+  },
+  expect: (r, sim) => [
+    !sim._bootAt && 'açılış anı yakalanamadı',
+    sim._syncedAt == null && 'yeni PLC saha ACK_SEQ ile hiç senkronize olmadı',
+    sim._seqAfterSync !== sim._fieldAck && `SEQ sahadan senkronize olmadı: PLC=${sim._seqAfterSync}, saha ACK=${sim._fieldAck}`,
+    sim.kpi.robotCrashes > 0 && `${sim.kpi.robotCrashes} robot çarpışması`,
+    sim.kpi.packsDropped > 0 && `${sim.kpi.packsDropped} paket düştü`,
+  ].filter(Boolean),
+}));
+
+// Tek bir PLC'nin kalp atışı kesilirse yalnızca kendi hücreleri durur; öbür iki PLC'deki hücreler
+// yanlış hareket etmez, beslenen hücrede birikerek/boşalarak bekler ve PLC dönünce kaldığı yerden devam eder.
+results.push(run({
+  name: 'Üç PLC: tek PLC (lojistik) kalp atışını kaybedince yalnız kendi hücreleri durur, diğerleri bekler',
+  seconds: 420, pollMs: 100, lagMs: 100, plcs: 'bolunmus',
+  scenario: (sim, t, plc) => {
+    keepFed(sim); feedPacks(sim, 6);
+    press(sim, t, 'start', 1, 308);
+    // lojistik PLC'yi 150–300 s arasında tamamen durdur (program + Modbus master'ı)
+    sim._plcDown = { lojistik: t >= 150 && t < 300 };
+    sim._downSamples ??= { agvMax: 0, asrsMax: 0, palMin: 0xffff, shrMin: 0xffff, liveSeen: null, agvMoves: 0 };
+    if (t > 152 && t < 300) {
+      const s = sim._downSamples;
+      // çıkış kartları güvenli konumda: AGV/ASRS yalnız 0; diğer iki PLC'nin hücreleri canlı kalmalı
+      s.agvMax = Math.max(s.agvMax, sim.agv.out);
+      s.asrsMax = Math.max(s.asrsMax, sim.asrs.out);
+      s.palMin = Math.min(s.palMin, sim.pallet.out);
+      s.shrMin = Math.min(s.shrMin, sim.shrink.out);
+      if (!s.liveSeen && sim.live.lojistik === false) s.liveSeen = { ...sim.live };
+      s.agvMoves = sim.kpi.agvMoves;
+    }
+    if (t > 300) sim._agvMovesAfterRecover = sim.kpi.agvMoves;
+  },
+  expect: (r, sim) => [
+    ...noContamination(r),
+    r.lostCups > 0 && `${r.lostCups} bardak kayboldu`,
+    r.robotCrashes > 0 && `${r.robotCrashes} robot çarpışması`,
+    r.packsDropped > 0 && `${r.packsDropped} paket düştü`,
+    !(sim._downSamples.liveSeen?.proses && sim._downSamples.liveSeen?.paketleme && sim._downSamples.liveSeen?.lojistik === false)
+      && `bekçi yanlış PLC'yi düşürdü: ${JSON.stringify(sim._downSamples.liveSeen)}`,
+    // lojistik çıkış kartları tüm kesinti boyunca düşük (AGV/ASRS hareket komutu yok)
+    sim._downSamples.agvMax !== 0 && `AGV çıkışları kesintide düşmedi: en büyük ${sim._downSamples.agvMax}`,
+    sim._downSamples.asrsMax !== 0 && `ASRS çıkışları kesintide düşmedi: en büyük ${sim._downSamples.asrsMax}`,
+    // proses ve paketleme canlı kaldı; çıkış kartları tamamen kesilmedi (HOLD/ENABLE dışı komutlar sürdü)
+    sim._downSamples.palMin === 0 && 'paketleme PLC canlıyken paletleme çıkışları yanlışlıkla kesildi',
+    // geri dönünce lojistik çalışmaya devam eder
+    (sim._agvMovesAfterRecover ?? 0) <= sim._downSamples.agvMoves && 'lojistik geri dönünce AGV taşıması yeniden başlamadı',
+  ].filter(Boolean),
 }));
 
 const ok = results.every(Boolean);

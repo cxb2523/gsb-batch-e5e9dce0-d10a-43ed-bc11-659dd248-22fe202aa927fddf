@@ -181,7 +181,12 @@ export class FB_Pallet {
     // idle loaded/off-home robots use the existing place/home selection below.
     T.ROBSAFE.call(IO_READY && R_READY && !bit(IW_ROB_DI, 2)
       && (!DI_PAL_B || DI_PIN_UP) && IW_ACK_SEQ === IW_RES_SEQ && this.BOOK_OK && !this.BOOT_PENDING, now);
-    if (!this.ROB_BOOT_DONE) this.ROB_BOOT_OK = (this.BOOK_OK && this.RECOVERING && (!DI_PAL_B || DI_PIN_UP)) || T.ROBSAFE.Q;
+    // A job the robot already accepted (ACK ahead of the result) is owned by the field controller.
+    // After START it must be allowed to finish under the robot's own program: the PLC only holds the
+    // terminal record. Keeping HOLD asserted here would deadlock the recovery (the result never
+    // arrives while the robot is paused, so this condition could never become true).
+    const resumeRecovered = this.MODE === 1 && this.BOOK_OK && this.RECOVERING && (!DI_PAL_B || DI_PIN_UP);
+    if (!this.ROB_BOOT_DONE) this.ROB_BOOT_OK = resumeRecovered || T.ROBSAFE.Q;
     if (!this.ROB_BOOT_OK) this.HOLD_LATCH = true;
     if (this.MODE === 1 && this.ROB_BOOT_OK && (this.ALARMS & this.ALARM_MASK) === 0) this.HOLD_LATCH = false;
 

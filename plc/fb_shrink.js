@@ -11,6 +11,10 @@ export class FB_Shrink {
       MODE: 0, LANE_LAST: 0, G_STP: 0, W_STP: 0, ROWS: 0, PACKS: 0, INSIDE: 0, OUT_LAST: 0, SP: 1600, ALARMS: 0,
       HEAT_BLOCK: false, Q_HEAT: false, Q_FAN: false, Q_CONV: false,
       QUARANTINE: false,
+      // Orderly STOP wind-down: once running has been asked to stop, a fresh START is held back
+      // until every pack already admitted has run out and the fan has cooled the tunnel to 60 C.
+      // A restart rebuilds this from the field sensors (it is never retained).
+      WIND_DOWN: false,
     });
     this.RT_START = new R_TRIG(); this.RT_RESET = new R_TRIG();
     this.T = {
@@ -30,6 +34,8 @@ export class FB_Shrink {
     if (RESTART) {
       this.MODE = 0; this.WAIT_START = true;
       this.G_STP = 0; this.W_STP = 0; this.Q_HEAT = this.Q_FAN = this.Q_CONV = false;
+      // Cold boot owns no wind-down: the interrupted batch is reconstructed below and quarantined.
+      this.WIND_DOWN = false;
       for (const timer of Object.values(T)) timer.call(false, now);
     }
 
@@ -84,9 +90,15 @@ export class FB_Shrink {
         if (this.W_STP === 1) this.W_STP = 0;
       }
     }
-    if (this.MODE === 0 && this.RT_START.Q && IO_READY && !RESTART && STOP_OK) this.MODE = 1;
-    if (this.MODE === 1) this.WAIT_START = false;
-    if (this.MODE === 1 && !STOP_OK) this.MODE = 0;
+    // Orderly wind-down latch. Leaving MODE 1 on the operator's NC STOP commits the cell to
+    // finishing the run already in the machine; the latch clears only when the tunnel itself is
+    // empty (every admitted pack has crossed the exit photocell) and has cooled below the fan
+    // switch-off point. Packs still upstream (plate, wrapper) never entered the tunnel and simply
+    // wait for the next run, so they are not part of the tunnel wind-down.
+    if (this.MODE === 1 && !STOP_OK) { this.MODE = 0; this.WIND_DOWN = true; }
+    if (this.WIND_DOWN && INSIDE === 0 && IW_TEMP <= this.COOL_OFF) this.WIND_DOWN = false;
+    if (this.MODE === 0 && this.RT_START.Q && IO_READY && !RESTART && STOP_OK && !this.WIND_DOWN) this.MODE = 1;
+    if (this.MODE === 1) { this.WAIT_START = false; this.WIND_DOWN = false; }
 
     // 3. Fırın
     T.IDLE.call(this.MODE === 1 && this.G_STP === 10 && IW_LANE === this.LANE_LAST && INSIDE === 0 && this.W_STP === 0, now);
@@ -180,7 +192,7 @@ export class FB_Shrink {
     let S;
     if (this.MODE === 4) S = 9;
     else if (this.MODE === 3) S = DRAINING ? 5 : 8;
-    else if (this.MODE === 0) S = DRAINING ? 5 : (this.Q_FAN && IW_TEMP > this.COOL_OFF ? 6 : 0);
+    else if (this.MODE === 0) S = DRAINING ? 5 : ((this.WIND_DOWN || (this.Q_FAN && IW_TEMP > this.COOL_OFF)) ? 6 : 0);
     else if (STANDBY) S = 7;
     else if (!TEMP_READY) S = 1;
     else if (this.W_STP === 2 && !REL_OK && DI_EXIT_FULL) S = 4;

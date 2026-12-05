@@ -331,7 +331,17 @@ FUNCTION_BLOCK FB_Pallet
   T_ROBSAFE(IN := IO_READY AND R_READY
     AND (IW_ROB_DI AND WORD#4) = WORD#0 AND (NOT DI_PAL_B OR DI_PIN_UP)
     AND IW_ACK_SEQ = IW_RES_SEQ AND BOOK_OK AND NOT BOOT_PENDING, PT := T#500ms);
-  IF NOT ROB_BOOT_DONE THEN ROB_BOOT_OK := (BOOK_OK AND RECOVERING AND (NOT DI_PAL_B OR DI_PIN_UP)) OR T_ROBSAFE.Q; END_IF;
+  (* A job the robot already accepted (ACK ahead of the result) is owned by the field controller.
+     After START it must be allowed to finish under the robot's own program: the PLC only holds the
+     terminal record. Keeping HOLD asserted here would deadlock the recovery (the result never
+     arrives while the robot is paused, so the idle-safe path could never become true). *)
+  IF NOT ROB_BOOT_DONE THEN
+    IF (MODE = 1 AND BOOK_OK AND RECOVERING AND (NOT DI_PAL_B OR DI_PIN_UP)) OR T_ROBSAFE.Q THEN
+      ROB_BOOT_OK := TRUE;
+    ELSE
+      ROB_BOOT_OK := FALSE;
+    END_IF;
+  END_IF;
   IF NOT ROB_BOOT_OK THEN HOLD_LATCH := TRUE; END_IF;
   IF MODE = 1 AND ROB_BOOT_OK AND (ALARMS AND ALARM_MASK) = WORD#0 THEN HOLD_LATCH := FALSE; END_IF;
 

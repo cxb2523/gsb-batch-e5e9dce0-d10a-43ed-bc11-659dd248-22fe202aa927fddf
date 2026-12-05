@@ -165,6 +165,60 @@ check('dolu ve sıcak fırında START/RESET öncesi DRAINING, fan, ısıtıcı v
   assert(out.QW_STATUS & 8); assert(out.QW_DO & 0x40); // normal STOP can drain
 });
 
+check('düzenli duruş mandalı: soğutmadan basılan START çalıştırmaz, 60°C altındaki ilk START çalıştırır', () => {
+  const s = new FB_Shrink();
+  // çalışan, sıcak fırın
+  s.call(shrinkInput({ RESTART: true, IW_TEMP: 1600 }), 0);
+  s.call(shrinkInput({ START: true, IW_TEMP: 1600 }), 20);
+  assert.equal(s.MODE, 1);
+  // NC STOP: MODE 0 + mandal kurulur
+  let out = s.call(shrinkInput({ STOP_OK: false, IW_TEMP: 1600, IW_IN_CNT: 1, IW_OUT_CNT: 0 }), 40);
+  assert.equal(s.MODE, 0); assert(s.WIND_DOWN); assert.equal(out.QW_STATE, 5);   // önce boşaltma
+  // fırın boşalır ama hâlâ sıcak: mandal aktif kalır, durum SOĞUTUYOR, erken START reddedilir
+  out = s.call(shrinkInput({ START: true, IW_TEMP: 1500, IW_IN_CNT: 1, IW_OUT_CNT: 1 }), 60);
+  assert.equal(s.MODE, 0); assert(s.WIND_DOWN); assert.equal(out.QW_STATE, 6);
+  // sıcakken tekrar tekrar START da işe yaramaz
+  for (let ms = 80; ms < 2000; ms += 20) s.call(shrinkInput({ START: ms % 40 === 0, IW_TEMP: 1200 }), ms);
+  assert.equal(s.MODE, 0); assert(s.WIND_DOWN);
+  // 60°C'ye düşünce mandal kendiliğinden kalkar (START'sız taramada)
+  s.call(shrinkInput({ IW_TEMP: 600 }), 2020);
+  assert(!s.WIND_DOWN);
+  // ilk taze START artık çalıştırır
+  s.call(shrinkInput({ START: true, IW_TEMP: 600 }), 2040);
+  assert.equal(s.MODE, 1);
+});
+
+check('düzenli duruş mandalı RESTART ile kurulmaz; soğuk açılış karantina mantığını ezmez', () => {
+  const s = new FB_Shrink();
+  s.call(shrinkInput({ RESTART: true, IW_TEMP: 1600, IW_IN_CNT: 1, IW_OUT_CNT: 0 }), 0);
+  assert(!s.WIND_DOWN);          // soğuk açılışta rutin mandalı yok
+  assert(s.QUARANTINE);          // kesinti ürünü sensörden karantinaya
+  assert(s.WAIT_START);
+});
+
+check('kabul edilmiş bitmemiş iş: START sonrası HOLD kalkar, robot işi tamamlar; aynı SEQ iki kez çıkmaz', () => {
+  const p = new FB_Pallet(ledger());
+  // saha: ACK=9 (kabul), RES=8 (henüz bitmedi), robot meşgul ve parça tutuyor, B'de palet + pim yukarı
+  const busy = { ...robot(), IW_ACK_SEQ: 9, IW_RES_SEQ: 8, IW_ROB_DI: 0x0305, IW_RES_JOB: 2 };
+  p.call(busy, 0);
+  assert(p.BOOK_OK); assert(p.RECOVERING); assert.equal(p.SEQ, 9);
+  // START öncesi HOLD korunur, otomatik iş yok
+  let out = p.call({ ...busy, RESTART: false, START: false }, 5000);
+  assert(out.QW_DO & 2); assert.equal(p.MODE, 0);
+  // taze START kenarı: kurtarma işi için ROB_BOOT_OK olur, HOLD düşer
+  p.call({ ...busy, RESTART: false, START: true }, 6000);
+  out = p.call({ ...busy, RESTART: false, START: false }, 6020);
+  assert.equal(p.MODE, 1); assert(p.ROB_BOOT_OK); assert.equal(out.QW_DO & 2, 0);
+  assert.equal(p.R_STP, 0);                       // yeni iş üretilmez, sürmekte olan iş beklenir
+  assert.equal(p.SEQ, 9);                        // SEQ tekrar verilmez
+  // robot işi bitirir: terminal kayıt uzlaşır, COUNT bir artar
+  const done = { ...busy, IW_RES_SEQ: 9, IW_RES_CODE: 1, IW_RES_JOB: 2, IW_RES_SLOT: 4, IW_ROB_DI: 0x0212 };
+  for (let ms = 6040; ms < 6500; ms += 20) out = p.call(done, ms);
+  assert(!p.RECOVERING); assert.equal(p.LAST_SEQ, 9); assert.equal(p.COUNT, 4);
+  // PLC hiçbir zaman 9 numaralı işi yeniden üretmedi
+  assert.equal(p.SEQ, 9);
+});
+
 for (const [name, bad] of [
   ['hazır değil', { IW_ROB_DI: 0x0210 }], ['robot meşgul, kabul kaydı yok', { IW_ROB_DI: 0x0216 }],
 ]) check(`açılışta ${name}: HOLD ulaşır, ilk robot işi verilmez`, () => {

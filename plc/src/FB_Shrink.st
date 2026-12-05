@@ -82,6 +82,8 @@ FUNCTION_BLOCK FB_Shrink
     REL_OK     : BOOL;
     ROW_BLOCKED : BOOL;
     QUARANTINE : BOOL := FALSE;
+    (* Orderly STOP wind-down latch: a fresh START is held until the tunnel is empty and cooled. *)
+    WIND_DOWN : BOOL := FALSE;
     GROUP_OK : BOOL;
     Q_GATE, Q_ROW, Q_GRP, Q_PAD, Q_WRAP, Q_REL, Q_CONV, Q_HEAT, Q_FAN : BOOL;
 
@@ -103,6 +105,8 @@ FUNCTION_BLOCK FB_Shrink
   IF RESTART THEN
     MODE := 0; WAIT_START := TRUE;
     G_STP := 0; W_STP := 0; Q_HEAT := FALSE; Q_FAN := FALSE; Q_CONV := FALSE;
+    (* Cold boot owns no wind-down: the interrupted batch is reconstructed and quarantined below. *)
+    WIND_DOWN := FALSE;
     T_PAD(IN := FALSE, PT := T#1s);
     T_GATE(IN := FALSE, PT := T#1s);
     T_MOVE(IN := FALSE, PT := T#1s);
@@ -186,9 +190,21 @@ FUNCTION_BLOCK FB_Shrink
     END_IF;
   END_IF;
 
-  IF MODE = 0 AND RT_START.Q AND IO_READY AND NOT RESTART AND STOP_OK THEN MODE := 1; END_IF;
-  IF MODE = 1 THEN WAIT_START := FALSE; END_IF;
-  IF MODE = 1 AND NOT STOP_OK THEN MODE := 0; END_IF;
+  (* Orderly wind-down latch. An NC STOP leaving MODE 1 commits the cell to finishing the run already
+     in the machine; it clears only when the tunnel is empty (every admitted pack crossed the exit
+     photocell) and has cooled below the fan switch-off point. Packs still upstream (plate, wrapper)
+     never entered the tunnel and wait for the next run, so they are not part of the wind-down. *)
+  IF MODE = 1 AND NOT STOP_OK THEN
+    MODE := 0;
+    WIND_DOWN := TRUE;
+  END_IF;
+  IF WIND_DOWN AND INSIDE = 0 AND IW_TEMP <= COOL_OFF THEN WIND_DOWN := FALSE; END_IF;
+
+  IF MODE = 0 AND RT_START.Q AND IO_READY AND NOT RESTART AND STOP_OK AND NOT WIND_DOWN THEN MODE := 1; END_IF;
+  IF MODE = 1 THEN
+    WAIT_START := FALSE;
+    WIND_DOWN := FALSE;
+  END_IF;
 
   (* =================== 3. Shrink tunnel =================== *)
   (* if no new cup arrives for 2 minutes, energy saving; return to the normal setpoint when a new cup arrives *)
@@ -315,7 +331,7 @@ FUNCTION_BLOCK FB_Shrink
   ELSIF MODE = 0 THEN
     IF DRAINING THEN
       QW_STATE := 5;
-    ELSIF Q_FAN AND IW_TEMP > COOL_OFF THEN
+    ELSIF WIND_DOWN OR (Q_FAN AND IW_TEMP > COOL_OFF) THEN
       QW_STATE := 6;
     ELSE
       QW_STATE := 0;
