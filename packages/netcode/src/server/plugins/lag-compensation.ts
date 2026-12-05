@@ -129,17 +129,22 @@ export class LagCompensation implements ServerPlugin {
         // tracked paths; fall back to recording everything, as before.
         if (this.dirtyCount === 0) this.collectAll(world);
 
-        const count = this.dirtyCount;
+        // Snapshot the collected union once: collection and the record write
+        // must iterate the same set. The record is sized for every candidate;
+        // only entries whose entity is still alive are written, so entities
+        // despawned after their dirty bits were set never occupy a slot.
+        const candidateCount = this.dirtyCount;
         const record = this.ring.get(this.ring.push());
-        this.ensureRecord(record, count);
+        this.ensureRecord(record, candidateCount);
         record.tick = this.currentTick;
         const dv = record.dv;
         dv.setUint32(0, this.currentTick, true);
 
         let off = HEADER_BYTES;
         let written = 0;
-        for (let i = 0; i < count; i++) {
+        for (let i = 0; i < candidateCount; i++) {
             const e = this.dirtyEids[i];
+            if (!world.isAlive(e)) continue;
             dv.setUint32(off, e, true);
             off += 4;
             off = world.writeEntity(e, this.components, dv, off);
@@ -162,38 +167,53 @@ export class LagCompensation implements ServerPlugin {
         this.ensureScratch(HEADER_BYTES + count * this.entryStride);
         const sdv = this.scratchDv;
 
-        // Save current state and apply the historical state in one pass.
+        // Save the live fields of every recorded entity that is still alive
+        // into scratch, then overlay its historical fields in the same pass.
+        // Entries whose entity was destroyed before this rewind are skipped
+        // and never saved, so they cannot be written back during restore.
         let foff = HEADER_BYTES;
         let soff = HEADER_BYTES;
         let saved = 0;
         for (let i = 0; i < count; i++) {
             const e = record.dv.getUint32(foff, true);
             foff += 4;
-            if (world.isAlive(e)) {
-                sdv.setUint32(soff, e, true);
-                soff += 4;
-                soff = world.writeEntity(e, this.components, sdv, soff);
-                saved++;
-                foff = this.readEntity(world, e, record.dv, foff);
-            } else {
+            if (!world.isAlive(e)) {
                 foff = this.skipEntity(record.dv, foff);
+                continue;
             }
+            sdv.setUint32(soff, e, true);
+            soff += 4;
+            soff = world.writeEntity(e, this.components, sdv, soff);
+            saved++;
+            foff = this.readEntity(world, e, record.dv, foff);
         }
         sdv.setUint32(4, saved, true);
 
         try {
             return fn();
         } finally {
-            let roff = HEADER_BYTES;
-            for (let i = 0; i < saved; i++) {
-                const e = sdv.getUint32(roff, true);
-                roff += 4;
-                if (world.isAlive(e)) {
-                    roff = this.readEntity(world, e, sdv, roff);
-                } else {
-                    roff = this.skipEntity(sdv, roff);
-                }
+            // Runs after a normal return and when the callback throws, so the
+            // live state is always restored. The liveness re-check inside
+            // restore skips entities despawned while the callback ran.
+            this.restoreSaved(world, sdv, saved);
+        }
+    }
+
+    /**
+     * Write the saved live entries back from scratch. Entities that are no
+     * longer alive are skipped (their packed bytes are advanced over), so a
+     * destroyed entity's fields are never written back into a dead slot.
+     */
+    private restoreSaved(world: World, sdv: DataView, saved: number): void {
+        let roff = HEADER_BYTES;
+        for (let i = 0; i < saved; i++) {
+            const e = sdv.getUint32(roff, true);
+            roff += 4;
+            if (!world.isAlive(e)) {
+                roff = this.skipEntity(sdv, roff);
+                continue;
             }
+            roff = this.readEntity(world, e, sdv, roff);
         }
     }
 
