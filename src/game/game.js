@@ -19,7 +19,7 @@ import * as SaveIO from './save.js';
 import { KILN_POS } from '../render/studio.js';
 import { EXPOSURE0, CAMERA } from '../core/engine.js';
 import { describeRequirements } from '../ui/hud.js';
-import { dressPot, drawCard, cropPot, handOver } from './piece.js';
+import { dressPot, drawCard, cropPot, handOver, cancelViewingRestores } from './piece.js';
 
 const ST = {
   TITLE: 'title', BRIEF: 'brief', THROW: 'throw', TRIM: 'trim',
@@ -2974,7 +2974,11 @@ export class Game {
 
     this.hud.bind('[data-a="b"]', () => {
       this.audio.click();
+      /* Kill any exact-field restore still in flight before the stash
+         goes back, so a promise landing afterwards cannot overwrite the
+         live pot's field or re-fire its material. */
       this._viewing = null;
+      cancelViewingRestores(this);
       document.getElementById('hud')?.classList.remove('viewing');
       this._restorePot(this._stash);
       this._stash = null;
@@ -2994,6 +2998,19 @@ export class Game {
    */
   showCard(p, back) {
     const build = () => {
+      /* The card belongs to the piece it was opened for, not to whatever
+         the wheel happens to hold. If a stale exact-field restore or a
+         piece switch has changed the wheel underneath it, the live
+         canvas is no longer a picture of p and must not be cropped into
+         the card: the text (glaze names, body, grade) is read from p
+         regardless, so shipping a mismatched shot would put another
+         piece's glaze over this one's credits. The overlay blocks
+         switching while the card is open, so this is a defensive trip,
+         not an expected branch. */
+      if (this._viewing !== p) {
+        this.hud.toast('That piece is no longer on the wheel.', 'bad');
+        return null;
+      }
       const cap = document.getElementById('card-caption')?.value ?? '';
       const sig = document.getElementById('card-sign')?.value ?? '';
       this.eng.render(0.016);
@@ -3020,7 +3037,10 @@ export class Game {
       </div>`, true);
 
     const img = document.getElementById('card-img');
-    const refresh = () => { img.src = build().toDataURL('image/png'); };
+    const refresh = () => {
+      const cv = build();
+      if (cv) img.src = cv.toDataURL('image/png');
+    };
     refresh();
     for (const id of ['card-caption', 'card-sign']) {
       document.getElementById(id)?.addEventListener('input', () => {
@@ -3031,10 +3051,12 @@ export class Game {
 
     this.hud.bind('[data-a="send"]', async () => {
       this.audio.click();
+      const cv = build();
+      if (!cv) return;
       const sig = document.getElementById('card-sign')?.value ?? '';
       if (sig.trim()) { this.save.potter = sig.trim(); SaveIO.save(this.save); }
       const name = (p.title || 'celadon').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-      const how = await handOver(build(), name || 'celadon', `${p.title || 'A pot'} — made in CELADON`);
+      const how = await handOver(cv, name || 'celadon', `${p.title || 'A pot'} — made in CELADON`);
       if (how === 'downloaded') this.hud.toast('Saved to your downloads.', 'good');
       else if (how === 'shared') this.hud.toast('Sent.', 'good');
       else if (how === 'failed') this.hud.toast('Could not make the picture.', 'hot');

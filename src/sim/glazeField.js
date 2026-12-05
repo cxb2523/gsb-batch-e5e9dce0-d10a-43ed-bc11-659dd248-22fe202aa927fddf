@@ -527,10 +527,36 @@ export class GlazeField {
     }
   }
 
-  /** Read back a v2 snapshot. Async, for the same reason. */
+  /**
+   * Read back a v2 snapshot. Async, for the same reason.
+   *
+   * This decompresses straight into the live field, so it is only safe
+   * when nothing can overtake the await. The shelf viewer cannot make
+   * that promise — two pieces can be opened in the time a decompress
+   * takes — so it uses decodeExact()/commitExact() instead. Kept for
+   * the benches and any caller that owns the field for the whole call.
+   */
   async restoreExact(snap) {
-    if (!snap || snap.v !== 2 || !snap.z) return false;
-    if (typeof DecompressionStream !== 'function') return false;
+    const decoded = await this.decodeExact(snap);
+    if (!decoded) return false;
+    this.commitExact(decoded);
+    return true;
+  }
+
+  /**
+   * Decompress a v2 snapshot into a STANDALONE Float32Array, without
+   * touching the live field.
+   *
+   * The await is the dangerous part: by the time it settles the player
+   * may have opened another piece or left the shelf altogether. Doing
+   * the decompression here and the write in commitExact() lets the
+   * caller verify it is still looking at the same piece before any
+   * shared state changes. Returns null when the snapshot is unusable
+   * or this runtime has no DecompressionStream — the thumbnail stays.
+   */
+  async decodeExact(snap) {
+    if (!snap || snap.v !== 2 || !snap.z) return null;
+    if (typeof DecompressionStream !== 'function') return null;
     try {
       const bin = atob(snap.z);
       const raw = new Uint8Array(bin.length);
@@ -544,20 +570,33 @@ export class GlazeField {
       const cells = N / 4;
       if (planar.length !== N) {
         console.warn(`celadon: snapshot is ${planar.length} bytes, this field is ${N}`);
-        return false;
+        return null;
       }
+      const out = new Float32Array(N);
       for (let c = 0; c < 4; c++) {
         const scale = c === 3 ? 1 : 0.7;
         for (let k = 0; k < cells; k++) {
-          this.data[k * 4 + c] = (planar[c * cells + k] / 255) * scale;
+          out[k * 4 + c] = (planar[c * cells + k] / 255) * scale;
         }
       }
-      this._push();
-      return true;
+      return out;
     } catch (e) {
       console.warn('celadon: could not read the exact snapshot', e);
-      return false;
+      return null;
     }
+  }
+
+  /**
+   * Commit a buffer produced by decodeExact() into the live field and
+   * push it into the half-float texture. Synchronous on purpose: once a
+   * caller has decided the field still belongs to the piece on screen,
+   * nothing in here can be interleaved with another switch.
+   */
+  commitExact(values) {
+    if (!(values instanceof Float32Array) || values.length !== this.data.length) return false;
+    this.data.set(values);
+    this._push();
+    return true;
   }
 
   snapshot(sw = 64, sh = 48) {

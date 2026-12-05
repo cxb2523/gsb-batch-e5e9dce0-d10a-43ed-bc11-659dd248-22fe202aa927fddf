@@ -47,6 +47,21 @@ function surface(game, c, body, glazes, schedule) {
 }
 
 /**
+ * Forget every exact-field restore that has not landed yet.
+ *
+ * Each dressPot call stamps a new generation on the game and returns
+ * that number; the async restore closes over it and is allowed to touch
+ * the shared field and material only if the game still carries the same
+ * number. Switching pieces calls dressPot again, so the previous
+ * generation is dead before the new piece is even dressed; leaving the
+ * viewer calls this directly, so a restore landing afterwards cannot
+ * repaint the pot the player has gone back to working on.
+ */
+export function cancelViewingRestores(game) {
+  game._viewGen = (game._viewGen ?? 0) + 1;
+}
+
+/**
  * Put a saved piece back on the pot mesh, exactly as it came out.
  *
  * "Exactly" is now the literal claim. Pieces fired since the exact
@@ -60,8 +75,21 @@ function surface(game, c, body, glazes, schedule) {
  * later when the inflate finishes — the surface is re-fired from it,
  * because coverage and thickness are measured off the field and the
  * fired look follows from those.
+ *
+ * The inflate is a race, and the shelf no longer trusts it to win.
+ * Two pieces can be opened back to back: whichever decompress settles
+ * first must not be the one that decides what is on the wheel. Every
+ * restore therefore carries the generation stamped here, and the
+ * moment another dressPot (or cancelViewingRestores) runs, every older
+ * restore loses the right to write anything — the field, the texture
+ * and the fired surface included.
  */
 export function dressPot(game, p) {
+  /* A new piece is being looked at: any restore started for the
+     previous one is now stale, even if its promise has not settled. */
+  cancelViewingRestores(game);
+  const gen = game._viewGen;
+
   const c = Clay.fromSnapshot(p.clay);
   game.pb.build(c);
   /* The field has to be told which pot it is on.
@@ -102,16 +130,23 @@ export function dressPot(game, p) {
   u.uBodyCol.value.set(body.color);
   u.uBodyCol2.value.set(body.color2);
 
-  /* ...and then the real thing, if this piece has one. */
+  /* ...and then the real thing, if this piece has one.
+     Decode into a detached buffer first: the await itself must not
+     write the shared field, because by the time it settles another
+     piece may own it. Nothing is committed, uploaded or re-fired unless
+     the generation is still the one this call stamped. */
   if (p.field && p.field.v === 2) {
-    game.field.restoreExact(p.field).then((got) => {
-      if (!got || game._viewing !== p) return;   // they have moved on
+    game.field.decodeExact(p.field).then((values) => {
+      if (!values || game._viewGen !== gen || game._viewing !== p) return;
+      game.field.commitExact(values);
       game.field.upload?.();
-      surface(game, c, body, glazes);
+      /* Stats and the fired surface are recomputed off the field that
+         just landed, never the thumbnail-stage numbers. */
+      surface(game, c, body, glazes, p.fire);
     }).catch(() => { /* the thumbnail is already on the wheel */ });
   }
 
-  return { clay: c, body, glazes: glazes.filter(Boolean), fireResult: res };
+  return { clay: c, body, glazes: glazes.filter(Boolean), fireResult: res, gen };
 }
 
 /* ------------------------------------------------------------------ */
