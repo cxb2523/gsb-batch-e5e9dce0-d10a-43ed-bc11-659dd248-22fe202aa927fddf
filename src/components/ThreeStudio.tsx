@@ -11,37 +11,22 @@ import { cn } from '../lib/utils';
 import { enuToLatLon, isPointInPolygon } from '../utils';
 import { RadioMapGrid } from '../types';
 import { ColormapName, sampleColormap } from '../lib/colormaps';
+import {
+  clearWaypoints,
+  onActiveModeChange,
+  resolveClickIntent,
+  selectRxRenderPosition,
+  togglePathDrawing,
+  undoWaypoint,
+} from '../lib/canvasInteraction';
+import { clearGroup } from '../lib/threeDisposal';
+import { buildTrajectoryObjects, enuToThree } from '../lib/trajectoryGeometry';
 import { Compass, Activity, Camera } from 'lucide-react';
 
 // Sample the selected colormap at t in [0,1] into `out`.
 function colormapColor(name: ColormapName, t: number, out: THREE.Color): THREE.Color {
   const [r, g, b] = sampleColormap(name, t);
   return out.setRGB(r, g, b);
-}
-
-// Free the GPU resources (geometry, materials, textures) held by an object tree.
-// three.js does not release these on remove(), so skipping this leaks VRAM.
-function disposeObject3D(obj: THREE.Object3D) {
-  obj.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (mesh.geometry) mesh.geometry.dispose();
-    const material = (mesh as THREE.Mesh).material;
-    const mats = Array.isArray(material) ? material : material ? [material] : [];
-    for (const m of mats) {
-      const tex = (m as THREE.SpriteMaterial).map;
-      if (tex) tex.dispose();
-      m.dispose();
-    }
-  });
-}
-
-// Remove and dispose every child of a group.
-function clearGroup(group: THREE.Group) {
-  while (group.children.length > 0) {
-    const child = group.children[0];
-    group.remove(child);
-    disposeObject3D(child);
-  }
 }
 
 // Muted, matte building palette in the spirit of Sionna RT's preview renderer
@@ -175,14 +160,6 @@ interface ThreeStudioProps {
   setTrajectoryPoints: (pts: { lat: number; lon: number; enu: { x: number; y: number; z: number } }[]) => void;
 }
 
-// Map ENU Vector to Three.js vector
-// East (X) -> +X
-// North (Y) -> -Z
-// Up (Z) -> +Y
-function enuToThree(v: ENUVector): THREE.Vector3 {
-  return new THREE.Vector3(v.x, v.z, -v.y);
-}
-
 export function ThreeStudio({
   buildings,
   anchor,
@@ -285,6 +262,20 @@ export function ThreeStudio({
       setPlacementMode
     };
   }, [buildings, anchor, tx, rx, txs, rxs, activeTxId, activeRxId, paths, matrixPaths, showRaysOnHeatmap, radioMap, rmColormap, rmAutoRange, rmVmin, rmVmax, placementMode, activeMode, cameraMode, showOutlines, pathDrawingMode, mobilityRxPosition, trajectoryPoints, setTrajectoryPoints, onTxUpdate, onRxUpdate, setPlacementMode]);
+
+  // Click intents are mutually exclusive: arming device placement (from the
+  // toolbar here, or from App's "+ Tx"/"+ Rx" buttons) cancels trajectory
+  // drawing, so one click can never be claimed by both.
+  useEffect(() => {
+    if (placementMode !== 'none' && pathDrawingMode) setPathDrawingMode(false);
+  }, [placementMode, pathDrawingMode]);
+
+  // Path drawing is a playback-only tool. Leaving playback disarms it so the
+  // Draw Path button can never come back lit while clicks are inert.
+  useEffect(() => {
+    const next = onActiveModeChange({ placementMode, pathDrawingMode, activeMode }, activeMode);
+    if (next.pathDrawingMode !== pathDrawingMode) setPathDrawingMode(next.pathDrawingMode);
+  }, [activeMode, placementMode, pathDrawingMode]);
 
   useEffect(() => {
     if (!containerRef.current || !canvasRef.current) return;
@@ -772,13 +763,12 @@ export function ThreeStudio({
 
       // Draw Receiver Terminal (RX). During mobility playback, use the selected
       // solved sample directly so animation does not mutate the editable Rx state.
-      const rxEnuPos = current.activeMode === 'playback' && current.mobilityRxPosition
-        ? { ...current.mobilityRxPosition, z: 0 }
-        : { ...current.rx.enu };
-      const rxBaseZ = rooftopZ(rxEnuPos);
-      const rxHeight = current.activeMode === 'playback' && current.mobilityRxPosition
-        ? current.mobilityRxPosition.z
-        : rxBaseZ + current.rx.height;
+      const { enu: rxEnuPos, height: rxHeight } = selectRxRenderPosition(
+        current.activeMode,
+        current.mobilityRxPosition,
+        current.rx,
+        rooftopZ,
+      );
       const rxThreePos = enuToThree({ ...rxEnuPos, z: rxHeight });
 
       // Clean glowing reception dome
@@ -966,28 +956,14 @@ export function ThreeStudio({
 
 
     function drawTrajectory3D() {
+      // Dispose the previous generation first so undo/clear never leave stale
+      // line/marker geometry on the GPU.
       clearGroup(trajectoryGroup);
 
       const current = stateRef.current;
       if (current.trajectoryPoints.length === 0) return;
 
-      const pts = current.trajectoryPoints.map((p) => enuToThree({ ...p.enu, z: 0.35 }));
-      if (pts.length >= 2) {
-        const geom = new THREE.BufferGeometry().setFromPoints(pts);
-        const mat = new THREE.LineBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.95 });
-        const line = new THREE.Line(geom, mat);
-        trajectoryGroup.add(line);
-      }
-
-      pts.forEach((pt, idx) => {
-        const color = idx === 0 ? 0x10b981 : idx === pts.length - 1 ? 0xf27d26 : 0xe2e8f0;
-        const marker = new THREE.Mesh(
-          new THREE.SphereGeometry(idx === 0 || idx === pts.length - 1 ? 1.1 : 0.75, 12, 12),
-          new THREE.MeshBasicMaterial({ color }),
-        );
-        marker.position.copy(pt);
-        trajectoryGroup.add(marker);
-      });
+      buildTrajectoryObjects(current.trajectoryPoints).forEach((obj) => trajectoryGroup.add(obj));
     }
 
     // Initial build — the dynamic layers (nodes/rays/heatmap/trajectory) draw on
@@ -1000,7 +976,11 @@ export function ThreeStudio({
 
     function handleContainerClick(e: MouseEvent) {
       const current = stateRef.current;
-      if (current.placementMode === 'none' && !(current.activeMode === 'playback' && current.pathDrawingMode)) return;
+      // One click = one outcome. The intent is resolved up front from the
+      // (mutually exclusive) interaction state, so a click can never be
+      // claimed by both device placement and waypoint drawing.
+      const intent = resolveClickIntent(current);
+      if (intent === 'none') return;
 
       // Calculate mouse canvas click coords
       const rect = renderer.domElement.getBoundingClientRect();
@@ -1023,7 +1003,7 @@ export function ThreeStudio({
         const east = hitPt.x;
         const north = -hitPt.z;
 
-        if (current.activeMode === 'playback' && current.pathDrawingMode) {
+        if (intent === 'add-waypoint') {
           const enu = { x: east, y: north, z: 0 };
           const ll = enuToLatLon(enu, current.anchor);
           current.setTrajectoryPoints([
@@ -1033,13 +1013,13 @@ export function ThreeStudio({
           return;
         }
 
-        if (current.placementMode === 'tx') {
+        if (intent === 'place-tx') {
           const updatedTx: Transmitter = {
             ...current.tx,
             enu: { x: east, y: north, z: 0 }
           };
           current.onTxUpdate(updatedTx);
-        } else if (current.placementMode === 'rx') {
+        } else {
           const updatedRx: Receiver = {
             ...current.rx,
             enu: { x: east, y: north, z: 0 }
@@ -1187,13 +1167,20 @@ export function ThreeStudio({
       renderer.domElement.removeEventListener('click', handleContainerClick);
       renderer.domElement.removeEventListener('mousemove', handleMouseMove);
       controls.dispose();
-      // Release every GPU resource this effect created.
+      // Release every GPU resource this effect created — scene rebuilds
+      // (buildings change, performance-mode toggle) and unmounts must not
+      // accumulate VRAM.
       [buildingGroup, streetLabelGroup, transmitterGroup, receiverGroup, pathsGroup,
        heatmapGroup, trajectoryGroup, interactionGroup].forEach(clearGroup);
       ground.geometry.dispose();
       groundMat.dispose();
       gridHelper.geometry.dispose();
       (gridHelper.material as THREE.Material).dispose();
+      // Shadow map render target + cached render lists are renderer-side GPU
+      // state that renderer.dispose() alone does not free.
+      dirLight.shadow.map?.dispose();
+      dirLight.shadow.map = null;
+      renderer.renderLists.dispose();
       renderer.dispose();
     };
   }, [buildings, performanceMode]);
@@ -1288,7 +1275,13 @@ export function ThreeStudio({
                 <button
                   id="btn-draw-3d-mobility-path"
                   title="Click ground or rooftops in the 3D scene to add receiver trajectory waypoints"
-                  onClick={() => setPathDrawingMode(!pathDrawingMode)}
+                  onClick={() => {
+                    // Arming Draw Path disarms device placement (and vice
+                    // versa) so a canvas click has exactly one meaning.
+                    const next = togglePathDrawing({ placementMode, pathDrawingMode, activeMode });
+                    if (next.placementMode !== placementMode) setPlacementMode(next.placementMode);
+                    setPathDrawingMode(next.pathDrawingMode);
+                  }}
                   className={cn(
                     "px-3.5 py-1.5 text-[12px] font-bold rounded flex items-center gap-1.5  transition-all shadow-sm cursor-pointer border",
                     pathDrawingMode
@@ -1301,7 +1294,7 @@ export function ThreeStudio({
                 <button
                   id="btn-undo-3d-mobility-path"
                   title="Remove the last receiver trajectory waypoint"
-                  onClick={() => setTrajectoryPoints(trajectoryPoints.slice(0, -1))}
+                  onClick={() => setTrajectoryPoints(undoWaypoint(trajectoryPoints))}
                   disabled={trajectoryPoints.length === 0}
                   className="px-3.5 py-1.5 text-[12px] font-bold rounded transition shadow-sm cursor-pointer border bg-white text-slate-700 border-slate-200 hover:bg-slate-50 disabled:text-slate-300 disabled:bg-slate-100"
                 >
@@ -1310,7 +1303,7 @@ export function ThreeStudio({
                 <button
                   id="btn-clear-3d-mobility-path"
                   title="Clear receiver trajectory waypoints"
-                  onClick={() => setTrajectoryPoints([])}
+                  onClick={() => setTrajectoryPoints(clearWaypoints())}
                   disabled={trajectoryPoints.length === 0}
                   className="px-3.5 py-1.5 text-[12px] font-bold rounded transition shadow-sm cursor-pointer border bg-white text-slate-700 border-slate-200 hover:bg-slate-50 disabled:text-slate-300 disabled:bg-slate-100"
                 >

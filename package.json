@@ -12,6 +12,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "check:osm-parser": "node --import tsx scripts/check-osm-parser.ts",
+    "check:canvas-interaction": "node --import tsx scripts/check-canvas-interaction.ts",
     "freeze:osm-scene": "node --import tsx scripts/freeze-osm-scene.ts"
   },
   "dependencies": {
