@@ -7,7 +7,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { seats, rows, state, rnd, PITCH, REC_PITCH } from './data.js';
+import { seats, rows, state, PITCH, REC_PITCH, soldSeats, occupancy } from './data.js';
 
 // 3D cinema hall: room, seats, lighting, post-processing and the camera.
 
@@ -253,16 +253,19 @@ I.rArm.count = ri;
 
 const COL = {
   classic: new THREE.Color(0x2b2a2e), prime: new THREE.Color(0x353338), recliner: new THREE.Color(0x3a1d22),
-  sel: new THREE.Color(0x23905f), hov: new THREE.Color(0x8c8a95), taken: null,
+  sel: new THREE.Color(0x23905f), hov: new THREE.Color(0x8c8a95), taken: new THREE.Color(0x0e0e11),
 };
+// 3D seat colour is derived from the same occupancy flags the seat map uses:
+// sold seats go dark, selected seats green, hovered seats get a soft lift.
 function paintSeats() {
   const hoverSet = new Set((state.hoverGroup || []).map(s => s.id));
   const selSet = new Set(state.sel);
   const c = new THREE.Color();
   seats.forEach(s => {
-    c.copy(COL[s.cat]);
-    if (selSet.has(s.id)) c.copy(COL.sel);
+    if (s.taken) c.copy(COL.taken);
+    else if (selSet.has(s.id)) c.copy(COL.sel);
     else if (hoverSet.has(s.id)) c.setRGB(1.3, 1.35, 1.3); // soft lift, reads clearly from the overview
+    else c.copy(COL[s.cat]);
     const parts = s.rec ? [I.rCush, I.rBack, I.rFoot] : [I.cushion, I.back, I.head];
     parts.forEach(m => m.setColorAt(s.k, c));
   });
@@ -271,21 +274,62 @@ function paintSeats() {
 paintSeats();
 
 /* ---------- audience silhouettes in sold seats ---------- */
-{
+// Built once with capacity for every seat; each occupancy refresh rewrites the
+// matrices and sets `count`, so changing sold-seat counts never leaves stale
+// instances behind and never adds new scene objects.
+const AUD = (() => {
   const torso = new RoundedBoxGeometry(0.42, 0.55, 0.26, 3, 0.12);
   const headG = new THREE.SphereGeometry(0.11, 16, 12);
   const pm = new THREE.MeshStandardMaterial({ color:0x0d0d10, roughness:0.85 });
-  const sold = seats.filter(s => s.taken && rnd() < 0.75);
-  const tI = inst(torso, pm, sold.length), hI = inst(headG, pm, sold.length);
-  sold.forEach((s, i) => {
-    const lean = (rnd() - 0.5) * 0.12, sh = 0.94 + rnd() * 0.14;
+  const cap = seats.length;
+  const tI = new THREE.InstancedMesh(torso, pm, cap);
+  const hI = new THREE.InstancedMesh(headG, pm, cap);
+  tI.castShadow = hI.castShadow = false; tI.receiveShadow = hI.receiveShadow = true;
+  tI.frustumCulled = hI.frustumCulled = false;
+  tI.count = hI.count = 0;
+  scene.add(tI, hI);
+  return { tI, hI, version: -1 };
+})();
+// Stable per-seat pseudo-random values: refreshing must not make the audience
+// shuffle or change who is sitting where.
+function seatHash(n) {
+  let x = Math.imul(n, 2654435761) >>> 0;
+  x ^= x >>> 15; x = Math.imul(x, 2246822519) >>> 0; x ^= x >>> 13;
+  return x / 4294967296;
+}
+function rebuildAudience() {
+  const { tI, hI } = AUD;
+  let n = 0;
+  soldSeats().forEach(s => {
+    if (seatHash(s.idx * 3 + 1) >= 0.75) return; // roughly three-quarters of sold seats are occupied
+    const lean = (seatHash(s.idx * 3 + 2) - 0.5) * 0.12;
+    const sh = 0.94 + seatHash(s.idx * 3 + 3) * 0.14;
     const off = s.rec ? 0.05 : 0;
     base.compose(v3.set(s.x, s.y, s.z), q.setFromEuler(eul.set(0, s.yaw + lean, 0)), one);
     local.compose(v3.set(0, 0.84*sh + off, 0.12), q.setFromEuler(eul.set(0.1, 0, lean)), v3.clone().set(1, sh, 1));
-    out.multiplyMatrices(base, local); tI.setMatrixAt(i, out);
+    out.multiplyMatrices(base, local); tI.setMatrixAt(n, out);
     local.compose(v3.set(lean*0.4, 1.26*sh + off, 0.08), q.identity(), one);
-    out.multiplyMatrices(base, local); hI.setMatrixAt(i, out);
+    out.multiplyMatrices(base, local); hI.setMatrixAt(n, out);
+    n++;
   });
+  tI.count = hI.count = n;
+  tI.instanceMatrix.needsUpdate = hI.instanceMatrix.needsUpdate = true;
+}
+rebuildAudience();
+AUD.version = occupancy.version;
+/**
+ * Source-of-truth occupancy changed: refresh every 3D surface that depends on it.
+ * Rebuilds the audience from the current sold seats (capacity is fixed, only the
+ * instance count/matrices change, so repeated refreshes never leak objects) and
+ * re-paints seat colours. Idempotent — calling it twice is a no-op visually.
+ */
+function syncOccupancy() {
+  if (AUD.version !== occupancy.version) {
+    AUD.version = occupancy.version;
+    rebuildAudience();
+  }
+  if (viewSeat && viewSeat.some(s => s && s.taken)) setView(null);
+  paintSeats();
 }
 
 /* ---------- post-processing ---------- */
@@ -340,10 +384,17 @@ function framedLook(e) {
   return e.clone().add(d.multiplyScalar(10));
 }
 let viewSeat = null;
+// Drop any seats that have since been sold, so neither the camera nor a
+// re-entered preview can settle on an occupied seat.
+function liveViewSeats(arr) {
+  if (!arr) return null;
+  const live = arr.filter(s => s && !s.taken);
+  return live.length ? live : null;
+}
 const tw = { from: new THREE.Vector3(), t: 1, dur: 1.4, lift: 0 };
 function setView(seatsArr) {
   tw.from.copy(cam.pos); tw.t = 0;
-  _setView(seatsArr);
+  _setView(liveViewSeats(seatsArr));
   const d = tw.from.distanceTo(cam.tPos);
   tw.dur = THREE.MathUtils.clamp(0.9 + d * 0.08, 0.9, 1.8);
   // arc up and over the seat rows when travelling between seats
@@ -455,4 +506,4 @@ export function renderFrame(now) {
 }
 
 export const getViewSeat = () => viewSeat;
-export { SCR, ROOM, screenCanvas, sctx, screenTex, screenLight, paintSeats, cam, setView, layoutOffset, viewStats, eyeOf };
+export { SCR, ROOM, scene, screenCanvas, sctx, screenTex, screenLight, paintSeats, cam, setView, layoutOffset, viewStats, eyeOf, syncOccupancy };

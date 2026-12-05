@@ -57,6 +57,39 @@ export const rows = [];    // {id, cat, y, z, seats[], blocks:[[seat]]}
 // guarantee a nice free pair somewhere in the sweet spot
 ['F9','F10','E5','E6'].forEach(id => { const s = seats.find(q => q.id === id); if (s) s.taken = false; });
 
+// ---- Occupancy: the single source of truth ----
+// Every surface (seat grid, preview strip, 3D seat colours, audience silhouettes,
+// bestseller markers and the camera target) derives from the `taken` flags below.
+// The version is bumped on every change so renderers can cheaply tell whether
+// what they show is still in sync.
+export const occupancy = { version: 0 };
+export const bumpOccupancy = () => { occupancy.version++; };
+
+/** Re-roll the sold pattern for a showtime. Returns the new sold count. */
+export function applySoldPattern(seed) {
+  reseed(seed);
+  seats.forEach(s => {
+    const centre = 1 - Math.min(1, Math.abs(s.x) / 6);
+    s.taken = rnd() < (0.1 + centre * 0.4 + (s.rec ? 0.15 : 0));
+  });
+  bumpOccupancy();
+  return seats.filter(s => s.taken).length;
+}
+
+/** Mark the given seat ids as sold. Returns true when something actually changed. */
+export function markSold(ids) {
+  const want = new Set(ids);
+  let changed = false;
+  seats.forEach(s => {
+    if (want.has(s.id) && !s.taken) { s.taken = true; changed = true; }
+  });
+  if (changed) bumpOccupancy();
+  return changed;
+}
+
+export const isTaken = s => !!s?.taken;
+export const soldSeats = () => seats.filter(s => s.taken);
+
 export const state = { tickets:2, sel:[], hover:null, mode:'map', timeI:2 };
 
 // Showtimes: [time, format, fillingFast]

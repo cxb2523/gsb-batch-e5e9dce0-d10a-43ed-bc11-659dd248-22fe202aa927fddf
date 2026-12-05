@@ -1,5 +1,5 @@
-import { CATS, fmt, seats, rows, state, rnd, reseed, TIMES, groupLabel, findGroup, selSeats } from './data.js';
-import { paintSeats, setView, viewStats, cam, layoutOffset, getViewSeat } from './scene.js';
+import { CATS, fmt, seats, rows, state, rnd, reseed, TIMES, groupLabel, findGroup, selSeats, occupancy, applySoldPattern, markSold } from './data.js';
+import { paintSeats, setView, viewStats, cam, layoutOffset, getViewSeat, syncOccupancy } from './scene.js';
 
 // Seat grid, selection, preview strip, suggestions, mini-map and checkout.
 
@@ -8,18 +8,32 @@ const $ = id => document.getElementById(id);
 $('times').innerHTML = TIMES.map(([t, f, fill], i) => `<button class="time ${i===2?'on':''} ${fill?'fill':''}" data-i="${i}">${t}<small>${fill?'FILLING FAST':f}</small></button>`).join('');
 $('times').onclick = e => { const b = e.target.closest('.time'); if (!b) return; document.querySelectorAll('.time').forEach(x => x.classList.toggle('on', x === b)); state.timeI = +b.dataset.i; reshuffle(); };
 function reshuffle() {
-  reseed(7 + state.timeI * 7);
-  seats.forEach(s => { const c = 1 - Math.min(1, Math.abs(s.x)/6); s.taken = rnd() < (0.1 + c*0.4 + (s.rec?0.15:0)); });
-  seats.forEach(s => delete s.best);
-  state.sel = []; state.hoverGroup = null; render(); setView(null);
+  // Occupancy is the single source of truth: re-roll the sold pattern for the
+  // new showtime, then invalidate everything derived from the old selection.
+  applySoldPattern(7 + state.timeI * 7);
+  resetBest();
+  state.sel = []; state.hoverGroup = null; tip.style.opacity = 0;
+  invalidateUpsell();
+  cuedKey = '';
+  if (state.mode === 'preview') exitPreview(); // leaves preview + renders
+  else render();
+  setView(null); // smooth fly back to the overview; never linger on an old-seat POV
 }
 
 // seat map
-// "Bestseller": free seats with the top view scores (centre of the sweet-spot rows)
+// "Bestseller": the best *available* seats by view score (centre of the
+// sweet-spot rows). Re-derived whenever the occupancy version moves, so a
+// showtime change or a completed booking can never leave a sold seat marked.
+let bestVersion = -1;
+function resetBest() { seats.forEach(s => delete s.best); bestVersion = -1; }
 function markBest() {
-  if (seats[0].best !== undefined) return;
-  const sc = seats.map(s => [s, viewStats([s]).score]);
-  const cut = sc.map(x => x[1]).sort((a,b) => b-a)[Math.floor(seats.length * 0.18)];
+  if (bestVersion === occupancy.version) return;
+  bestVersion = occupancy.version;
+  seats.forEach(s => delete s.best);
+  const free = seats.filter(s => !s.taken);
+  if (!free.length) return;
+  const sc = free.map(s => [s, viewStats([s]).score]);
+  const cut = sc.map(x => x[1]).sort((a,b) => b-a)[Math.floor(free.length * 0.18)] ?? Infinity;
   sc.forEach(([s, v]) => s.best = v >= cut);
 }
 const XICON = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>';
@@ -37,8 +51,7 @@ function rowHtml(row, selSet, hovSet, extra='', strip=false) {
     `<div class="blk">${b.map(s => seatBtn(s, selSet, hovSet, strip)).join('')}</div>${i < row.blocks.length-1 ? '<div class="gap"></div>' : ''}`).join('')}<span class="rl">${row.id}</span></div>`;
 }
 function renderMap() {
-  markBest();
-  if (!focusId || !seats.find(s => s.id === focusId)) focusId = state.sel[0] || seats.find(s => !s.taken).id;
+  if (!focusId || !seats.find(s => s.id === focusId)) focusId = state.sel[0] || seats.find(s => !s.taken)?.id;
   const selSet = new Set(state.sel), hovSet = new Set((state.hoverGroup||[]).map(s => s.id));
   let html = '', last = '';
   rows.forEach(row => {
@@ -170,6 +183,13 @@ function renderBest() {
   btn.removeAttribute('aria-label');
 }
 let upsDismissed = '', upsShownKey = '', upsTimer = 0;
+// Invalidate a pending/visible upsell outright (showtime change, booking complete).
+// Without this a timer armed for the old selection could pop its prompt back up.
+function invalidateUpsell() {
+  clearTimeout(upsTimer); upsTimer = 0;
+  upsDismissed = ''; upsShownKey = '';
+  $('ups').classList.remove('show'); $('ups').innerHTML = ''; $('ups2').innerHTML = '';
+}
 function renderUpsell() {
   const ss = selSeats(), sug = suggestion(ss), key = state.sel.join(',');
   if (!sug || upsDismissed === key) { clearTimeout(upsTimer); $('ups').classList.remove('show'); $('ups').innerHTML = ''; $('ups2').innerHTML = ''; return; }
@@ -214,7 +234,14 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-keep]')) { upsDismissed = state.sel.join(','); renderUpsell(); }
 });
 
-function render() { renderMap(); renderStrip(); renderSummary(); renderSteppers(); renderBest(); renderUpsell(); paintSeats(); cuePreview(); }
+function render() {
+  // Occupancy is the source of truth: refresh the 3D surfaces first, then the
+  // DOM overlays derived from the same flags.
+  syncOccupancy();
+  markBest();
+  renderMap(); renderStrip(); renderSummary(); renderSteppers(); renderBest(); renderUpsell();
+  paintSeats(); cuePreview();
+}
 render();
 
 // stepper
@@ -360,6 +387,21 @@ window.closeSheet = (done) => {
   $('sheet').classList.remove('on');
   if (done === true) { ss_markSold(); }
 };
-function ss_markSold() { selSeats().forEach(s => s.taken = true); state.sel = []; render(); setView(null); if (state.mode === 'preview') exitPreview(); }
+// Booking complete: the purchased seats become part of the occupancy source of
+// truth. Mark them sold *before* touching the selection so every derived surface
+// (grid, strip, 3D colours, audience, bestseller, camera) refreshes from the
+// same, already-updated flags — and the camera flies back to the overview rather
+// than lingering on a now-sold seat.
+function ss_markSold() {
+  markSold(state.sel);
+  state.sel = []; state.hoverGroup = null; tip.style.opacity = 0;
+  invalidateUpsell();
+  cuedKey = '';
+  clearTimeout(upsTimer);
+  if (state.mode === 'preview') exitPreview(); // exitPreview -> state.mode = map + render
+  else render();
+  setView(null);
+  layoutOffset();
+}
 $('bBook').onclick = openSheet; $('bBook2').onclick = openSheet;
 $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
