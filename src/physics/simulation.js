@@ -211,6 +211,8 @@ export class Simulation {
 	configure(changes) {
 		this.#config = validateConfig({ ...this.#config, ...changes });
 		this.#stiffnessRevision = Number.NaN; // G or the solver may have changed
+		// Collisions switched off: no encounter outcome is meaningful any more.
+		if (this.#config.mergeChance + this.#config.bounceChance === 0) this.#contacts.clear();
 	}
 
 	/**
@@ -235,11 +237,13 @@ export class Simulation {
 	 * @returns {number} Number of bodies removed.
 	 */
 	removeWhere(predicate) {
-		const before = this.bodies.length;
+		const removed = this.bodies.filter(predicate);
 		this.bodies = this.bodies.filter((b) => !predicate(b));
-		const removed = before - this.bodies.length;
-		if (removed > 0) this.revision++;
-		return removed;
+		if (removed.length > 0) {
+			this.#invalidateContacts(removed.map((b) => b.id));
+			this.revision++;
+		}
+		return removed.length;
 	}
 
 	/** Removes all bodies and resets the clock. */
@@ -259,6 +263,18 @@ export class Simulation {
 	 */
 	takeImpacts() {
 		return this.#impacts.take();
+	}
+
+	/**
+	 * The contact records currently held: each `"lowId,highId"` key paired with the
+	 * outcome rolled for that encounter (0 = merge, 1 = bounce, 2 = pass through). A
+	 * record lives only while its two bodies touch and both still exist. Exposed
+	 * read-only (a fresh copy) for inspection and tests.
+	 *
+	 * @returns {[string, number][]}
+	 */
+	get activeContacts() {
+		return [...this.#contacts.entries()];
 	}
 
 	/**
@@ -347,7 +363,12 @@ export class Simulation {
 
 		if (merges.length > 0) {
 			recordImpacts(state, merges, IMPACT_MERGE, this.#impacts, -Infinity);
+			const beforeIds = this.bodies.map((b) => b.id);
 			const result = mergeOverlapping(this.bodies, merges, () => this.#nextId++);
+			// Every id that did not survive the merge is dead: drop its contact records
+			// immediately so a merged result can never be inherited by later bodies.
+			const survivors = new Set(result.bodies.map((b) => b.id));
+			this.#invalidateContacts(beforeIds.filter((id) => !survivors.has(id)));
 			this.bodies = result.bodies;
 			this.mergeCount += result.merged;
 			this.revision++;
@@ -399,6 +420,25 @@ export class Simulation {
 		// Pairs no longer touching are forgotten: their next encounter rolls again.
 		this.#contacts = current;
 		return { merges, bounces };
+	}
+
+	/**
+	 * Forgets every contact record involving one of `deadIds` (bodies that were merged
+	 * away or deleted). Called the moment those bodies disappear, so stale records can
+	 * neither linger nor be inherited by a body created afterwards.
+	 *
+	 * @param {ReadonlyArray<number>} deadIds
+	 */
+	#invalidateContacts(deadIds) {
+		if (deadIds.length === 0 || this.#contacts.size === 0) return;
+		for (const id of deadIds) {
+			const prefix = `${id},`;
+			for (const key of this.#contacts.keys()) {
+				// Keys are "low,high": the id is the low one with a trailing comma, or
+				// the high one after the comma.
+				if (key.startsWith(prefix) || key.endsWith(`,${id}`)) this.#contacts.delete(key);
+			}
+		}
 	}
 
 	#removeNonFinite() {

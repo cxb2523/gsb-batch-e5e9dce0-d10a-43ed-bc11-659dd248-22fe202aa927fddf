@@ -374,4 +374,203 @@ describe("Simulation adaptive substepping", () => {
 		assert.equal(adaptive.bodies.length, 1);
 		assert.equal(adaptive.mergeCount, 1);
 	});
+
+	it("keeps one contact's outcome across every substep of a contact, reusing the record", () => {
+		// A light body dives through a heavy, stiff core: the dive overlaps for many
+		// substeps per step. mergeChance 0 means the pair can never merge, so the two
+		// bodies survive the whole encounter and the single record stays observable.
+		const make = () =>
+			new Simulation({
+				mergeChance: 0,
+				bounceChance: 0.5,
+				adaptive: true,
+				maxSubsteps: 64,
+			});
+		const adaptive = make();
+		const fixed = make();
+		fixed.configure({ adaptive: false });
+		const star = adaptive.addBody({ m: 1e7, x: 0, y: 0 });
+		const flyer = adaptive.addBody({ m: 1000, x: 2.5, y: 0, vx: -200, vy: 600 });
+		// Identical system in the fixed-step mirror.
+		fixed.addBody({ m: 1e7, x: 0, y: 0 });
+		fixed.addBody({ m: 1000, x: 2.5, y: 0, vx: -200, vy: 600 });
+		const key = `${star.id},${flyer.id}`;
+		const dt = 1 / 20;
+		let contactSteps = 0;
+		let multiSubstepContacts = 0;
+		/** @type {number | undefined} */
+		let heldOutcome;
+		for (let k = 0; k < 120 && adaptive.bodies.length === 2; k++) {
+			adaptive.step(dt);
+			assert.ok(adaptive.lastSubsteps > 1, "the stiff core dive must use substeps");
+			const n = adaptive.lastSubsteps;
+			for (let j = 0; j < n; j++) fixed.step(dt / n);
+			const record = adaptive.activeContacts.find(([pair]) => pair === key);
+			if (record) {
+				contactSteps++;
+				multiSubstepContacts += n > 1 ? 1 : 0;
+				// The same record is reused by every substep: one outcome for the whole
+				// encounter, never re-rolled (which would flip bounce <-> pass midway).
+				if (heldOutcome === undefined) heldOutcome = record[1];
+				else
+					assert.equal(
+						record[1],
+						heldOutcome,
+						"an encounter must not change its outcome midway",
+					);
+			}
+			// Reusing the same record also means the seeded roll sequence is untouched:
+			// the adaptive run stays bit-identical to the equivalent fixed substeps.
+			assert.equal(adaptive.bodies.length, fixed.bodies.length);
+			adaptive.bodies.forEach((b, i) => {
+				const g = fixed.bodies[i];
+				assert.equal(b.id, g.id);
+				assert.equal(b.x, g.x);
+				assert.equal(b.y, g.y);
+				assert.equal(b.vx, g.vx);
+				assert.equal(b.vy, g.vy);
+			});
+			assert.deepEqual(adaptive.activeContacts, fixed.activeContacts);
+		}
+		assert.ok(contactSteps > 50, "the pair must stay in contact for many steps");
+		assert.ok(multiSubstepContacts > 50, "the contact must span many multi-substep steps");
+		assert.equal(contactSteps, multiSubstepContacts);
+	});
+
+	it("forgets a contact only once the bodies really separate", () => {
+		// Many slow pairs (the grid needs several bodies) pass through each other, then
+		// keep drifting apart. Every record must be dropped when its pair separates and
+		// never come back while the bodies move further away.
+		const sim = new Simulation({ mergeChance: 0.3, bounceChance: 0, G: 1e-12, adaptive: true });
+		const pairKeys = [];
+		for (let k = 0; k < 80; k++) {
+			const y = k * 60;
+			const a = sim.addBody({ m: 5000, x: -4, y, vx: 8 });
+			const b = sim.addBody({ m: 5000, x: 4, y, vx: -8 });
+			pairKeys.push(`${a.id},${b.id}`);
+		}
+		let sawContact = false;
+		let emptiedAt = -1;
+		for (let k = 0; k < 400; k++) {
+			sim.step(1 / 200);
+			const keys = new Set(sim.activeContacts.map(([pair]) => pair));
+			if (keys.size > 0) {
+				sawContact = true;
+				// Every held record belongs to a real pair that still exists.
+				for (const pair of keys) assert.ok(pairKeys.includes(pair));
+				assert.equal(emptiedAt, -1, "a contact must not reappear after it ended");
+			} else if (sawContact && emptiedAt < 0) {
+				emptiedAt = k;
+			}
+		}
+		assert.ok(sawContact, "the pairs must have touched at some point");
+		assert.ok(emptiedAt >= 0, "every contact must eventually end");
+		assert.equal(sim.activeContacts.length, 0, "records are dropped once the bodies separate");
+	});
+
+	it("invalidates contact records of merged bodies immediately, keeping unrelated ones", () => {
+		// mergeChance 0 + bounceChance 0.5 rolls only BOUNCE/PASS, so no pair merges out
+		// from under the setup until we raise the merge chance.
+		const sim = new Simulation({ mergeChance: 0, bounceChance: 0.5, G: 1e-12 });
+		const a = sim.addBody({ m: 5000, x: -3, y: 0 });
+		const b = sim.addBody({ m: 5000, x: 0, y: 0 });
+		const c = sim.addBody({ m: 5000, x: 100, y: 0 });
+		const d = sim.addBody({ m: 5000, x: 102.5, y: 0 });
+		const deadKey = `${a.id},${b.id}`;
+		const liveKey = `${c.id},${d.id}`;
+		sim.step(1 / 300);
+		assert.deepEqual(sim.activeContacts.map(([pair]) => pair).sort(), [deadKey, liveKey]);
+		// Deleting one body drops only records that mention it; the other pair survives.
+		sim.removeWhere((body) => body.id === a.id);
+		assert.deepEqual(
+			sim.activeContacts.map(([pair]) => pair),
+			[liveKey],
+		);
+		assert.ok(
+			sim.activeContacts.every(([pair]) => !pair.split(",").map(Number).includes(a.id)),
+		);
+
+		// A probabilistic merge under adaptive substepping: every record keyed to an
+		// absorbed id is invalidated the moment the merge happens.
+		const mergeSim = new Simulation({
+			mergeChance: 0.6,
+			bounceChance: 0.2,
+			adaptive: true,
+			maxSubsteps: 64,
+		});
+		const pairIds = [];
+		for (let k = 0; k < 12; k++) {
+			const p = mergeSim.addBody({ m: 5000, x: k * 60, y: 0 });
+			const q = mergeSim.addBody({ m: 5000, x: k * 60 + 3, y: 0 });
+			pairIds.push([p.id, q.id]);
+		}
+		let merges = 0;
+		for (let k = 0; k < 200; k++) {
+			const before = mergeSim.bodies.length;
+			mergeSim.step(1 / 100);
+			if (mergeSim.bodies.length < before) merges++;
+			const live = new Set(mergeSim.bodies.map((body) => body.id));
+			for (const [pair] of mergeSim.activeContacts) {
+				const [lo, hi] = pair.split(",").map(Number);
+				assert.ok(live.has(lo) && live.has(hi), "no record may name a merged-away body");
+			}
+		}
+		assert.ok(merges > 0, "at least one pair should have merged");
+		assert.ok(pairIds.some(([lo]) => !mergeSim.bodies.some((body) => body.id === lo)));
+	});
+
+	it("never lets a newly added body inherit a previous body's contact result", () => {
+		const sim = new Simulation({
+			mergeChance: 0.5,
+			bounceChance: 0.3,
+			adaptive: true,
+			maxSubsteps: 64,
+		});
+		const a = sim.addBody({ m: 5000, x: -2, y: 0, vx: 30 });
+		const b = sim.addBody({ m: 5000, x: 2, y: 0, vx: -30 });
+		const oldKey = `${a.id},${b.id}`;
+		// Run until the pair merges (its record must have been invalidated).
+		let guard = 0;
+		while (sim.bodies.length === 2 && guard++ < 400) sim.step(1 / 100);
+		assert.equal(sim.bodies.length, 1);
+		assert.equal(sim.activeContacts.length, 0);
+		const survivorId = sim.bodies[0].id;
+		const maxOldId = survivorId;
+		// A brand new body always gets a fresh id, so it cannot match an old record key.
+		const fresh = sim.addBody({ m: 5000, x: sim.bodies[0].x + 2, y: 0 });
+		assert.ok(fresh.id > maxOldId, "new bodies take ids that never belonged to a dead body");
+		sim.step(1 / 100);
+		for (const [pair, outcome] of sim.activeContacts) {
+			const [lo, hi] = pair.split(",").map(Number);
+			assert.ok([survivorId, fresh.id].includes(lo) && [survivorId, fresh.id].includes(hi));
+			assert.ok([0, 1, 2].includes(outcome));
+		}
+		assert.ok(
+			sim.activeContacts.every(([pair]) => pair !== oldKey),
+			"the old pair's key must never come back",
+		);
+	});
+
+	it("keeps no contact records when collisions are disabled", () => {
+		// Constructed with collisions off, even while bodies deeply overlap.
+		const off = new Simulation({ mergeChance: 0, bounceChance: 0, adaptive: true });
+		off.addBody({ m: 5000, x: -1, y: 0 });
+		off.addBody({ m: 5000, x: 1, y: 0 });
+		for (let k = 0; k < 10; k++) {
+			off.step(1 / 100);
+			assert.equal(off.activeContacts.length, 0);
+		}
+
+		// And switching collisions off at runtime clears records immediately.
+		const sim = new Simulation({ mergeChance: 0.3, bounceChance: 0.3, adaptive: true });
+		const a = sim.addBody({ m: 5000, x: -3, y: 0 });
+		const b = sim.addBody({ m: 5000, x: 0, y: 0 });
+		sim.step(1 / 300);
+		assert.ok(sim.activeContacts.some(([pair]) => pair === `${a.id},${b.id}`));
+		sim.configure({ mergeChance: 0, bounceChance: 0 });
+		assert.equal(sim.activeContacts.length, 0, "configure() must drop existing records");
+		// They stay empty on subsequent steps even though the bodies still overlap.
+		sim.step(1 / 300);
+		assert.equal(sim.activeContacts.length, 0);
+	});
 });
