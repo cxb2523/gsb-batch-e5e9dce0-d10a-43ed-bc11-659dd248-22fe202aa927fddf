@@ -732,7 +732,12 @@
         //  HIGH ground - so a plane at topY-1.2 threw away every body in the
         //  entrance chamber, the busiest node in the game.
         surface: this.mode === 'surface',
-        age: 0, taken: false, scale: this.def.scale * this.sizeVar
+        //  One body is one haulable unit. It is carried whole, so this stays
+        //  1 for the corpse's life; the field exists so saves can record the
+        //  remaining carry amount explicitly instead of implying it.
+        amount: 1,
+        age: 0, taken: false, removed: false, claimed: 0,
+        scale: this.def.scale * this.sizeVar
       });
     }
   };

@@ -176,6 +176,44 @@
   };
 
   // ------------------------------------------------------------------
+  //  restore from a save
+  // ------------------------------------------------------------------
+  //  Rebuilds exactly the object spawnCreature would have made, then
+  //  overwrites every live field. Going through the same constructor keeps
+  //  the proxy closure intact - the combat code only ever talks to the
+  //  proxy, and it must close over THIS restored object, not anything left
+  //  behind by the new-game initialisation. No biomass is charged and
+  //  nothing is spawned: the caller has already cleared the predator list.
+  Game.restoreCreature = function (data, farm) {
+    var d = BESTIARY[data.key];
+    if (!d || !farm) return null;
+    var c = {
+      def: d, key: data.key, farm: farm,
+      pos: v3.create(data.pos[0], data.pos[1], data.pos[2]),
+      yaw: data.yaw || 0, phase: data.phase || 0,
+      hp: data.hp, maxHp: d.hp, dead: !!data.dead,
+      life: data.life, cd: data.cd || 0, wander: data.wander || 0,
+      flee: data.flee || 0, target: null, feeding: data.feeding || 0,
+      curl: data.curl || 0
+    };
+    c.proxy = {
+      pos: c.pos,
+      colony: { id: -9, color: [0.22, 0.10, 0.10], isPlayer: false, predator: true },
+      def: { scale: d.scale * 1.7, dmg: d.dmg },
+      isDead: function () { return c.dead; },
+      hit: function (dmg) {
+        var ar = d.armour * (1 + (c.curl || 0) * 1.9);
+        c.hp -= dmg / ar;
+        c.flee = d.skittish ? 3.5 : c.flee;
+        if (c.hp <= 0 && !c.dead) c.dead = true;
+      },
+      node: null, edge: null, mode: 'surface', farm: farm
+    };
+    this.predators.push(c);
+    return c;
+  };
+
+  // ------------------------------------------------------------------
   //  update
   // ------------------------------------------------------------------
   Game.updateCreatures = function (dt) {

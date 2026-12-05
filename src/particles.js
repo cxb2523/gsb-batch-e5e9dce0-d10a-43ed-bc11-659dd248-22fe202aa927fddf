@@ -915,6 +915,76 @@
   };
 
   // ---------------------------------------------------------------
+  //  SAVE / LOAD
+  // ---------------------------------------------------------------
+  //  The damp patch is cross-module state: nothing in save.js knew it
+  //  existed, so a load always handed back bone-dry soil. The save carries
+  //  the float accumulator only - u8 is its quantised mirror and the
+  //  staging buffer is scratch, both regenerated below.
+  Wet.serialize = function (farm) {
+    var v = farm && farm.wet;
+    if (!v) return null;
+    return {
+      gx: v.gx, gy: v.gy, gz: v.gz,
+      min: [v.min[0], v.min[1], v.min[2]],
+      cell: [v.cell[0], v.cell[1], v.cell[2]],
+      f: Array.prototype.slice.call(v.f)
+    };
+  };
+
+  //  Refill a Wet volume created by newGame's Wet.create() from saved data.
+  //  The volume geometry is derived from the farm box, which the save's
+  //  rebuilt nests share exactly; a mismatch means the save came from a
+  //  different world layout and the field is left dry rather than splatted
+  //  into the wrong place. Rebuilds the GPU texture in full and marks the
+  //  live box so the ordinary drying tick takes over from here.
+  Wet.restore = function (farm, data) {
+    var v = farm && farm.wet;
+    if (!v || !data || !data.f) return false;
+    if (data.gx !== v.gx || data.gy !== v.gy || data.gz !== v.gz ||
+      data.f.length !== v.f.length) return false;
+    var i;
+    for (i = 0; i < 3; i++) {
+      if (Math.abs(data.min[i] - v.min[i]) > 1e-4 ||
+        Math.abs(data.cell[i] - v.cell[i]) > 1e-6) return false;
+    }
+    v.f.set(data.f);
+    var lo0 = v.gx, lo1 = v.gy, lo2 = v.gz, hi0 = -1, hi1 = -1, hi2 = -1;
+    for (i = 0; i < v.f.length; i++) {
+      var w = v.f[i];
+      var q = w <= 0 ? 0 : (w >= 1 ? 255 : (w * 255) | 0);
+      v.u8[i] = q;
+      if (w > 0) {
+        var ix = i % v.gx;
+        var rem = (i / v.gx) | 0;
+        var iy = rem % v.gy;
+        var iz = (rem / v.gy) | 0;
+        if (ix < lo0) lo0 = ix; if (ix > hi0) hi0 = ix;
+        if (iy < lo1) lo1 = iy; if (iy > hi1) hi1 = iy;
+        if (iz < lo2) lo2 = iz; if (iz > hi2) hi2 = iz;
+      }
+    }
+    if (hi0 >= 0) {
+      v.lo[0] = lo0; v.lo[1] = lo1; v.lo[2] = lo2;
+      v.hi[0] = hi0; v.hi[1] = hi1; v.hi[2] = hi2;
+      //  The whole live region is new to this texture: force a full upload
+      //  on the next tick by marking every cell dirty.
+      v.dlo[0] = lo0; v.dlo[1] = lo1; v.dlo[2] = lo2;
+      v.dhi[0] = hi0; v.dhi[1] = hi1; v.dhi[2] = hi2;
+    } else {
+      v.lo[0] = v.gx; v.lo[1] = v.gy; v.lo[2] = v.gz;
+      v.hi[0] = -1; v.hi[1] = -1; v.hi[2] = -1;
+      v.dlo[0] = v.gx; v.dlo[1] = v.gy; v.dlo[2] = v.gz;
+      v.dhi[0] = -1; v.dhi[1] = -1; v.dhi[2] = -1;
+    }
+    v.acc = 0;
+    //  Headless / no-context loads have a null texture; Wet.upload already
+    //  no-ops when GLX.gl is absent, so this is safe to call unconditionally.
+    Wet.upload(v);
+    return true;
+  };
+
+  // ---------------------------------------------------------------
   //  Soaking. Water lying against soil drains into it and is gone.
   //
   //  Only the layer actually touching the ground counts, so a deep pool

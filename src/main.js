@@ -258,6 +258,12 @@
 
   function loop(now) {
     requestAnimationFrame(loop);
+    //  Test harness freeze switch. The headless page's own rAF keeps firing
+    //  between driven steps, and even a paused Game.update still advances the
+    //  real-time particle, wetness and heap subsystems; a save/load test that
+    //  needs bit-exact snapshots sets this and drives the world by hand with
+    //  __H.step. Release builds never touch the flag.
+    if (AF.__freezeSim) return;
     var dt = last ? (now - last) / 1000 : 0.016;
     last = now;
     //  Clamped at BOTH ends. The upper clamp has always been here; the lower

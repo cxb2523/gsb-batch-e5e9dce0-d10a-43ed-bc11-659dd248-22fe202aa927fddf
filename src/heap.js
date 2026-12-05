@@ -110,6 +110,52 @@
     total = 0; dirty = true;
   };
 
+  // ---------------------------------------------------------------
+  //  SAVE / LOAD
+  // ---------------------------------------------------------------
+  //  The heap is a module-level singleton bound to one farm. A load can run
+  //  against a freshly initialised Game whose farm has different half-extents
+  //  (a different quality preset changes nothing here - the heap grid is
+  //  fixed - but the binding itself must be re-pointed and re-grounded), so
+  //  the save carries the grid geometry alongside the two fields.
+  HP.serialize = function () {
+    if (!H) return null;
+    return {
+      minX: minX, minZ: minZ, gx: gx, gz: gz, cell: CELL,
+      total: total,
+      //  Regular arrays, not typed: JSON.stringify of a Float32Array writes
+      //  it as an object with numeric keys.
+      h: Array.prototype.slice.call(H),
+      w: Array.prototype.slice.call(W)
+    };
+  };
+
+  //  Rebuild the field from a save. Runs AFTER the soil SDF has been
+  //  rebuilt, so the baked ground the mesh interpolates over is the saved
+  //  nest's ground, not the new-game one. Any previously bound field - the
+  //  new-game heap, or a heap from an earlier load - is overwritten whole,
+  //  so no old sugar can stay in the update loop.
+  HP.restore = function (f, data) {
+    if (!f || !data) return false;
+    HP.init(f);
+    var ok = false;
+    if (data.gx === gx && data.gz === gz &&
+      Math.abs(data.minX - minX) < 1e-4 && Math.abs(data.minZ - minZ) < 1e-4 &&
+      data.h && data.h.length === H.length) {
+      H.set(data.h);
+      if (data.w && data.w.length === W.length) W.set(data.w); else W.fill(0);
+      total = (typeof data.total === 'number' && isFinite(data.total)) ? data.total : 0;
+      ok = true;
+    }
+    if (!ok) {
+      //  Wrong grid: keep the freshly zeroed field rather than misplacing
+      //  every cell. The caller treats this as a degraded but playable load.
+      H.fill(0); W.fill(0); total = 0;
+    }
+    dirty = true;
+    return ok;
+  };
+
   HP.total = function () { return total; };
   HP.isEmpty = function () { return total <= 1e-6; };
 
