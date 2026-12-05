@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "lib": [
+      "DOM",
+      "ES2022"
+    ],
+    "strict": false,
+    "noImplicitAny": false,
+    "jsx": "preserve",
+    "skipLibCheck": true,
+    "downlevelIteration": true,
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "esModuleInterop": true,
+    "typeRoots": [
+      "./node_modules/@types",
+      "./src/@types"
+    ]
+  },
+  "exclude": [
+    "node_modules"
+  ]
+}

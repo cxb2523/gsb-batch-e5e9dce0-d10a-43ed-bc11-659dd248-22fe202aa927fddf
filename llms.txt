@@ -1,0 +1,1833 @@
+# Murow — AI Reference Guide
+
+Murow is a TypeScript game engine for **server-authoritative multiplayer** games. It ships three packages from a single npm install (`murow`):
+
+- `murow` — core: ECS, game loop, input, audio, math, binary codecs, protocol primitives, transport-agnostic networking, renderer abstractions, the agnostic renderer managers, and the shader DSL/codegen (`murow/gpu`)
+- `murow/webgpu` — the WebGPU renderer backend (2D + 3D)
+- `murow/netcode` — opinionated multiplayer layer (snapshots, prediction with rollback, interest plugins, lag compensation) built on top of the protocol + net primitives
+
+The `webgpu` and `netcode` subpaths are bundled with the `murow` package — `npm install murow` is the only install.
+
+**The engine is renderer-agnostic.** `murow` ships *abstract renderer contracts* + the asset pipeline (`AssetBucket`, `PrefabBucket`, `parseGltf`, `parseSpritesheet`, `SkeletalAnimation`) + CPU collision/picking (`Hitbox`, `HitboxLibrary`, `Raycaster`, `Ray3D`) — all pure CPU, usable on a headless server. `murow/webgpu` is the reference backend; a different backend can implement the same renderer runtime. The renderer handles GPU-side frame interpolation (lerp), frustum culling, occlusion culling, distance-based animation culling, sparse-batched draw calls, glTF skinning, and instance recycling automatically — see "WebGPU Renderer" section.
+
+**This is not Unity, Three.js, PlayCanvas, or Phaser.** Do not apply patterns from those. Murow is **data-oriented**: an ECS World holds typed components in Structure-of-Arrays storage, a GameLoop drives systems at a fixed tick rate, and a renderer reads world state once per frame.
+
+Before writing anything, internalize these — they are the patterns agents wrongly import from other engines:
+
+- **No entity/component classes.** A component is a typed binary schema (`defineComponent`), not a class with methods. An entity is a plain `number`. Don't write `class Player {}` or `class PositionComponent {}`.
+- **No scene graph / `Object3D` / `mesh.material.color`.** You spawn instance *handles* from a renderer and set flat transforms/tint; there is no node hierarchy. 3D surfaces use `renderer.materials.create(spec)` + a `MaterialHandle` (see "Materials (3D)"), not a material assigned to a mesh.
+- **No React-style hooks, no per-frame object allocation in hot loops.** State lives in components (multiplayer) or in your own arrays (single-player) — not in closures or framework state.
+- **Determinism in predictions:** no `Math.random()` (use `ctx.rng`), no `Date.now()`/`performance.now()` (use `ctx.tick`/`ctx.deltaTime`), no I/O, no module-level mutable state. Predictions only write **networked** components.
+- **Interest.** `networked().interest` is `'global'`, a plugin name, or a combination: `{ all: [names] }` / `{ any: [names] }`; `'global'` in a list always admits.
+- **Server is authority.** Handlers are server-only. Gameplay decisions (hits, awards) live in `defineHandlers`, never on the client.
+- The full, specific list is the "Common Mistakes" table near the end — consult it before finalizing code.
+
+## Architecture
+
+The engine is **renderer-agnostic**: the ECS, game loop, input, asset pipeline, netcode, and server all run without a GPU. Rendering is supplied by a backend — `murow/webgpu` ships the WebGPU 2D/3D renderer. (Other backends can be added; they reuse the shared renderer managers.)
+
+You can use Murow with:
+- **Murow's WebGPU renderer** (`murow/webgpu`) — the reference backend: 2D/3D, GPU frame interpolation, glTF skinning
+- **a custom backend** — implement the renderer runtime
+- **a custom rendering system** — the core is pure CPU and runs headless
+
+**Do not assume that `murow` implies use of `WebGPU3DRenderer`.** The ECS, game loop, input, asset pipeline, netcode, and server side are all renderer-independent and run without any GPU (servers, tests, simulation-only processes). Pick a renderer only when you actually draw.
+
+## Guides
+
+In-depth guides (served at https://murow.moureau.dev/docs/, also in the repo under `docs/`). Referenced from the sections below; consult the relevant one before writing code in that area.
+
+- [ECS](./docs/ecs.md) — entities, components, `World`, queries, the fields API, system patterns, despawn lifecycle.
+- [Zero-allocation](./docs/zero-allocation.md) — the container toolkit (`SlotMap`/`SlotStore`/`SlotSet`/`Ring`/`FreeList`/`PooledCollection`/`SparseBatcher`) and ECS-first patterns.
+- [Determinism](./docs/determinism.md) — prediction/rollback rules, sources of non-determinism, fixed timestep, tick scheduling.
+- [Shaders](./docs/shaders.md) — the `d`/`std` DSL, custom materials/effects, compute, `GeometryBuilder`.
+- [Renderer](./docs/renderer.md) — the WebGPU renderer: managers, materials, lights, shadows, decals, particles, ribbons, cameras, animation, 2D/3D.
+- [Performance](./docs/performance.md) — what the renderer does automatically, frame-budget levers, known gaps.
+- [Netcode](./docs/netcode.md) — designing multiplayer: intents/RPCs/components, predictions/handlers, interest, lag compensation, transports.
+- [Assets](./docs/assets.md) — the asset pipeline: `AssetBucket`, prefab specs, glTF, spritesheets, CDN.
+- [Testing](./docs/testing.md) — `bun test`, headless sim, `MemoryServerTransport`/`VirtualServerTransport`, deterministic assertions.
+- [UI & overlays](./docs/ui.md) — screen-space HUD (React/HTML) and world-anchored `murow/dom` overlays (damage numbers, nameplates, health bars).
+
+---
+
+## AI GENERATION RULES
+
+These are the rules LLMs most often get wrong. Internalize them before writing code.
+
+### Critical Murow conventions
+
+- Game input is provided by `GameLoop` tick events: `loop.events.on('tick', ({ input }) => ...)`.
+- Do not use DOM `addEventListener` for ordinary game keyboard/mouse input — the loop snapshots input and hands it to each tick.
+- `input.keys[code].down` = held; `.hit` = pressed during the current tick. Mouse buttons expose the same `.down` / `.hit`.
+- Assets are registered through `AssetBucket`; prefabs go through the `.prefabs()` callback — which MUST return the bucket.
+- After `await assets.load()`, consume registered prefabs via `assets.prefabs.get(id)` and pass them to `renderer.instances.add({ prefab: ... })` — the option key is `prefab`, NOT `model`.
+- Declare every reusable model as an `AssetBucket` prefab. The `renderer.models` helpers (`create*` / `load*`) are one-off/debug conveniences — not the way to declare game models.
+- Do not invent a separate prefab loading/registration mechanism.
+- Simulation (movement, AI, input reads) belongs in `tick`; drawing belongs in `render`.
+- Use `pre-tick` + `renderer.storePreviousState()` before simulation when interpolation is desired; draw with `renderer.render(alpha)`.
+
+### Quick decision guide
+
+Building a simple browser game?
+→ `GameLoop` + `WebGPU3DRenderer`
+→ No ECS required — drive renderer instance handles directly
+→ No netcode
+→ Use GameLoop's built-in `input` (no manual listeners)
+→ 20–30 Hz simulation is recommended
+→ `storePreviousState()` + `render(alpha)` for interpolation
+
+Building multiplayer?
+→ `GameServer` / `GameClient` + `murow/netcode`
+→ ECS + `networked()` components
+→ `defineProtocol` + `definePredictions` / `defineHandlers`
+→ Add `LagCompensation` for hitscan, `AoiGrid` for large worlds
+
+### IMPORTANT: Browser input
+
+When using `new GameLoop({ type: 'client' })`, DO NOT manually add `keydown`, `keyup`, `mousemove`, etc. listeners for normal game input.
+
+GameLoop automatically provides an `InputSnapshot` through:
+
+```ts
+loop.events.on('tick', ({ input }) => {
+  input.keys['KeyW']?.down;        // held this tick
+  input.keys['Space']?.hit;        // pressed this tick (edge)
+  input.keys['Space']?.released;   // released this tick (edge)
+});
+```
+
+Only use `InputManager` / `BrowserInputSource` directly when NOT using `GameLoop`.
+
+### Do NOT — anti-pattern list
+
+Do NOT:
+- create keyboard/mouse listeners when using `GameLoop` (read `input` from the tick payload)
+- create a `requestAnimationFrame` simulation loop (`GameLoop` fixed ticks own simulation)
+- manually lerp renderer transforms (the renderer interpolates on the GPU)
+- create `Object3D` / scene-graph objects, `scene.add(...)`, or entity classes
+- use `new Vector3()` / `new Vec3()` or invent vector math (plain arrays and `{ x, y }` literals)
+- invent `setColor()` / `setTint()` on 3D handles (3D `color` is set once at spawn; 2D `setTint` is real)
+- mutate renderer transforms every render frame (mutate in `tick`, `render(alpha)` just draws)
+- omit `storePreviousState()` when you want GPU interpolation
+- forget to RETURN the bucket from `prefabs()` / `textures()` callbacks
+
+Networking is split into an agnostic base and an opinionated ECS backend:
+
+1. **Agnostic (`murow/net` + `murow/net/wire` + `murow/protocol`)** — transport adapters, packet helpers, session identity, and typed intent/snapshot/RPC codecs. No ECS, no game authority. Use when you are building a custom backend or your own state model.
+2. **ECS backend (`murow/netcode`)** — `GameServer` / `GameClient` + `defineProtocol` / `definePredictions` / `defineHandlers` + `networked()` component sync + `AoiGrid` / `LagCompensation` plugins. The common case. A handler may return `{ accepted, reason? }` (an `IntentOutcome`) to tell the client the action was accepted or rejected; the client gets it via `client.on('outcome', { sequence, accepted, reason })`.
+
+When in doubt, use `murow/netcode`. Use `murow/net` only when you are implementing a custom backend or wire protocol.
+
+---
+
+## What to build with what (pick your stack first)
+
+Not every game needs every layer. Decide these two things before writing code:
+
+```
+Multiplayer?
+├── No (single-player / local) ──> GameLoop + a renderer.
+│                                  ECS is OPTIONAL — see below.
+│                                  Do NOT pull in GameServer/GameClient/networked()/defineIntents.
+│
+└── Yes ─────────────────────────> shared { components(+networked), intents, predictions }
+                                    + GameServer (authoritative) + GameClient (predicts).
+                                    Add LagCompensation for hitscan; AoiGrid for large worlds.
+
+Many entities / want systems & SoA speed?
+├── No  ──> hold state your own way (arrays/objects of renderer handles); drive the renderer directly.
+└── Yes ──> ECS World + components + systems (see ECS section; default to the Fields API).
+```
+
+**ECS is not required for single-player.** A loop that owns a few hundred instance handles and moves them each tick is perfectly idiomatic — `new GameLoop(...)`, `instances.add(...)`, mutate handles in the `tick` event, `render(alpha)` in `render`. No `World`, no `defineComponent`. Reach for ECS when entity count, query patterns, or system organization make hand-rolled state painful, or when you want SoA cache performance. (In **`murow/netcode`**, ECS is required — `networked()` components and the snapshot codec are built on the World. `murow/net` is the non-ECS transport/wire base.)
+
+Minimal single-player skeleton (no ECS, no netcode):
+
+```ts
+import { GameLoop, AssetBucket, type InputSnapshot } from 'murow';
+import { WebGPU3DRenderer } from 'murow/webgpu';
+
+const assets = new AssetBucket('3d').prefabs(({ bucket }) => bucket.add({ type: 'cube', id: 'box', size: 1 }));
+await assets.load();
+const renderer = new WebGPU3DRenderer(canvas, { assets, maxInstances: 500, autoResize: true });
+await renderer.init();
+
+const boxes = Array.from({ length: 200 }, (_, i) =>
+  renderer.instances.add({ prefab: assets.prefabs.get('box'), position: [i % 20, 0, (i / 20) | 0] }));
+
+// `tickRate` is the SIMULATION rate, not the rendering rate. 'client' still
+// renders through requestAnimationFrame; WebGPU3DRenderer interpolates between
+// simulation states on the GPU (storePreviousState in pre-tick, render(alpha)).
+const loop = new GameLoop({ type: 'client', tickRate: 20 });
+loop.events.on('pre-tick', () => renderer.storePreviousState());
+loop.events.on('tick', ({ deltaTime, input }) => update(deltaTime, input));
+loop.events.on('render', ({ alpha }) => renderer.render(alpha));
+loop.start();
+
+// GameLoop wires up input automatically — `input` is an InputSnapshot. Do NOT
+// add window keydown/keyup listeners; read the snapshot inside the tick.
+function update(deltaTime: number, input: InputSnapshot) {
+  for (const b of boxes) b.setPosition(b.position[0], b.position[1] + deltaTime, b.position[2]);
+
+  if (input.keys['KeyW']?.down) {
+    // held this tick — move forward
+  }
+
+  if (input.keys['Space']?.hit) {
+    // pressed this tick (edge) — jump
+  }
+
+  if (input.keys['Space']?.released) {
+    // released this tick (edge)
+  }
+}
+```
+
+`tickRate` is the **simulation** rate, not the rendering rate. `type: 'client'` renders through `requestAnimationFrame` at display refresh, and the WebGPU renderer interpolates between simulation states on the GPU — so 15–30 Hz simulation is perfectly smooth. Do not set 60 Hz just to make rendering smooth; it costs CPU and (in multiplayer) bandwidth for no visual gain.
+
+For the full multiplayer stack, see "Full Multiplayer Game (End to End)" at the end.
+
+## Browser CDN / zero-build usage
+
+No bundler, no npm — one HTML file. The core resolves through the jsDelivr ESM endpoint; the WebGPU renderer ships a dedicated single-file bundle (all deps inlined) at `dist/webgpu/esm/murow.webgpu.bundle.js` inside the `murow` package:
+
+```js
+import { GameLoop, AssetBucket } from "https://cdn.jsdelivr.net/npm/murow/+esm";
+import { WebGPU3DRenderer } from "https://cdn.jsdelivr.net/npm/murow/dist/webgpu/esm/murow.webgpu.bundle.js";
+```
+
+Pin a version for reproducibility: `https://cdn.jsdelivr.net/npm/murow@0.1.8/+esm` and `https://cdn.jsdelivr.net/npm/murow@0.1.8/dist/webgpu/esm/murow.webgpu.bundle.js`.
+
+**Use exactly these two URLs.** Do NOT import the renderer from `esm.sh` / `unpkg` / a generic `/murow/webgpu` ESM proxy — the webgpu subpath is a multi-file build with external `murow` imports, not a self-contained browser entry point. `murow.webgpu.bundle.js` exists specifically for direct browser use (all deps inlined into one self-contained module):
+
+```js
+// ❌ Not a supported browser entry point
+import { WebGPU3DRenderer } from "https://esm.sh/murow/webgpu";
+
+// ✅ Documented browser entry point
+import { WebGPU3DRenderer } from "https://cdn.jsdelivr.net/npm/murow/dist/webgpu/esm/murow.webgpu.bundle.js";
+```
+
+Minimal HTML:
+
+```html
+<canvas id="game"></canvas>
+<script type="module">
+  import { GameLoop, AssetBucket } from "https://cdn.jsdelivr.net/npm/murow/+esm";
+  import { WebGPU3DRenderer } from "https://cdn.jsdelivr.net/npm/murow/dist/webgpu/esm/murow.webgpu.bundle.js";
+
+  const canvas = document.getElementById('game');
+
+  const assets = new AssetBucket('3d')
+    .prefabs(({ bucket }) => bucket.add({ type: 'cube', id: 'box', size: 1 })); // MUST return the bucket
+  await assets.load();
+
+  const renderer = new WebGPU3DRenderer(canvas, { assets, maxInstances: 500, autoResize: true });
+  await renderer.init();
+  renderer.instances.add({ prefab: assets.prefabs.get('box') });
+
+  const loop = new GameLoop({ type: 'client', tickRate: 20 });
+  loop.events.on('pre-tick', () => renderer.storePreviousState());
+  loop.events.on('tick', ({ deltaTime, input }) => {
+    // GameLoop owns browser input — no keydown/keyup listeners.
+    if (input.keys['KeyW']?.down) { /* move */ }
+    if (input.keys['Space']?.hit)  { /* jump */ }
+  });
+  loop.events.on('render', ({ alpha }) => renderer.render(alpha));
+  loop.start();
+</script>
+```
+
+This covers single-player. For the multiplayer stack, the supported path is the npm/Vite setup shown in "Imports" — the netcode layer is not distributed as a browser-friendly single-file bundle.
+
+---
+
+## Imports
+
+```ts
+// Core (utilities, math, codecs, ECS, game loop, transport primitives, renderer abstractions)
+import {
+  // ECS
+  World, defineComponent, type Entity,
+  // Binary codecs
+  BinaryCodec, PooledCodec, PooledArrayDecoder,
+  // Primitive field shortcuts (re-exports of BinaryCodec.f32 etc.)
+  f32, f64, u8, u16, u32, i8, i16, i32,
+  // Game loop
+  GameLoop, FixedTicker, createDriver, EventSystem,
+  // Input
+  type InputSnapshot,
+  // Math & misc
+  SimpleRNG, StateMachine, lerp, generateId,
+  Ray2D, Ray3D,
+  NavMesh,
+  // mat4 helpers (column-major, offset-based, zero-alloc)
+  mat4Identity, mat4IdentityNew, trsToMat4, nodeToMat4, mat4Mul, mat4MulNew,
+  FreeList, SlotMap, SlotSet, SparseBatcher,
+  // Prediction primitives (lower-level — netcode wraps these)
+  IntentTracker, Reconciliator,
+  // Protocol primitives
+  defineIntent, IntentRegistry,
+  defineRPC, RpcRegistry,
+  SnapshotCodec, SnapshotRegistry, applySnapshot, type Snapshot,
+  // Transport and wire primitives (no ECS)
+  type TransportAdapter, type ServerTransportAdapter,
+  BunWebSocketServerTransport, MemoryServerTransport,
+  // Renderer abstractions + asset pipeline (pure CPU — no GPU)
+  AssetBucket, PrefabBucket, type GltfPrefab,
+  parseGltf, parseSpritesheet, SkeletalAnimation,
+  type SpriteHandle, type SpritesheetHandle,
+} from 'murow';
+
+// Input lives at a subpath
+import { InputManager, BrowserInputSource, MouseLook, ScrollZoom } from 'murow/core/input';
+
+// World-anchored HTML overlays (nameplates, health bars, damage numbers)
+import { HTMLDom } from 'murow/dom';
+
+// Browser WebSocket transport (separate adapter)
+import { BrowserWebSocketClientTransport } from 'murow/net/adapters/browser-websocket';
+
+// Wire helpers and session identity
+import { ServerMessage, ClientMessage, packet, packetType, packetPayload, SessionRegistry } from 'murow/net/wire';
+
+// WebGPU renderer
+import {
+  WebGPU2DRenderer, WebGPU3DRenderer,
+  Camera2D, Camera3D,
+  GeometryBuilder,
+  ParticleEmitter,
+  Spritesheet, createTextureFromBitmap,
+  SpriteAccessor, AnimationController, MorphAnimation,
+  d, std,
+  type InstanceHandle, type MeshInstanceHandle,
+  type GltfModel, type ParticleEmitterConfig,
+} from 'murow/webgpu';
+
+// Netcode (high-level multiplayer)
+import {
+  GameServer, GameClient,
+  defineProtocol,
+  defineIntents, defineRpcs, definePredictions, defineHandlers,
+  networked,
+  AoiGrid, LagCompensation,
+  type ServerPlugin, type PredictionContext, type ServerHandlerContext,
+  type ComponentFields,
+} from 'murow/netcode';
+```
+
+`f32`, `u8`, ... are top-level re-exports of `BinaryCodec.f32` etc. — both forms work. Prefer the short ones in schemas.
+
+All binary primitives: `u8`, `u16`, `u32`, `i8`, `i16`, `i32`, `f16`, `f32`, `f64`, `bool`, `string`, `vec2`, `vec3`, `color`, `vec2_le`, `vec3_le`, `vec4_le`.
+
+**Additional subpath imports** — real APIs LLMs commonly hallucinate under wrong names:
+
+| You might try | Use instead |
+|---|---|
+| `SmoothClock` / `NetworkClock` | `SlewClock` from `murow/core/clock` — smooths server/client time deltas |
+| `ReplayLog` / `EventLog` | `Timeline` from `murow/core/timeline` — ordered event log for replays/rollback |
+| `SlotAllocator` | `SlotMap` / `SlotStore` from `murow/core/slot-map` — typed slot allocator |
+| `IntentTracker` / `Reconciliator` | These exist — exported from `murow` directly. Docs above. |
+| `SmoothTimer` / `IntervalLoop` / `TimeoutLoop` | `loop.every(N).seconds(...)` / `loop.in(N).seconds(...)` on GameLoop — docs above. |
+| `validateIntent` / `sanitizeInput` | Validation belongs in netcode handlers; there is no `murow/net/validators` export |
+| `VirtualNetwork` / `TestTransport` | `VirtualNetwork` / `VirtualServerTransport` from `murow/net/adapters/virtual-network` — test-only |
+
+```ts
+import { SlewClock } from 'murow/core/clock';
+import { Timeline } from 'murow/core/timeline';
+import { SlotMap, SlotStore } from 'murow/core/slot-map';
+import { VirtualNetwork, VirtualPeerTransport, VirtualServerTransport } from 'murow/net/adapters/virtual-network';
+```
+
+**What does NOT ship.** There is no `Vec2` / `Vec3` type or vector math (dot, cross, normalize on CPU), no quaternion helpers, no easing functions, no `clamp` / `min` / `max` helpers. The only math exports are `lerp`, `SimpleRNG`, the `Ray2D` / `Ray3D` intersection tests, and the `mat4*` helpers above (used by the glTF/skin path; column-major `Float32Array` with explicit offsets). For 2D points the codebase uses plain `{ x: number; y: number }` literals (the type `Vector2` is exported from `murow/core/input`, but most APIs just take the literal). Use `std.*` for vector math *inside* WGSL shader closures only (see WebGPU section) — those do not run on the CPU.
+
+## APIs that DO NOT EXIST
+
+Do not invent these — they will not type-check or will silently do nothing:
+
+- `renderer.setColor(...)` / `renderer.setTint(...)` — tint is set at spawn (3D `color: [r, g, b]`) or via the 2D `SpriteHandle.setTint(...)` method; there is no renderer-level setter
+- `renderer.camera.lookAt(...)` — not part of the Camera2D / Camera3D API (see the Camera sections for what exists)
+- `renderer.addMesh(...)` — models come from `AssetBucket` prefabs (preferred) or the `renderer.models` factories (`create*` / `load*`), then `instances.add`
+- `entity.position = ...` / `entity.setPosition(...)` — entities are plain numbers; position lives in components or on renderer instance handles
+- `scene.add(...)` / `scene.remove(...)` / `new Scene()` — there is no scene graph
+- `new Vector3()` / `new Vector2()` / `new Quaternion()` — no vector/quaternion classes (see "What does NOT ship" above)
+- `clamp(...)` / `normalize(...)` / `dot(...)` / `cross(...)` as standalone helpers — not exported; write them inline, or use `std.*` inside WGSL shader closures only
+- `handle.position = [...]` — transforms are set with `setPosition` / `setRotation` / `setScale` / `teleport`; `handle.position` is a read-only reference
+- `SmoothClock` / `NetworkClock` — doesn't exist; use `SlewClock` from `murow/core/clock`
+- `ReplayLog` / `EventLog` — doesn't exist; use `Timeline` from `murow/core/timeline`
+- `SlotAllocator` — doesn't exist; use `SlotMap` from `murow/core/slot-map`
+- `ServerNetwork` / `ClientNetwork` — removed; use `GameServer` / `GameClient` from `murow/netcode`, or build a backend on `murow/net/wire`
+
+If you find yourself reaching for one of these, the real API for that job is documented in the matching section above.
+
+---
+
+## ECS — World, Components, Entities
+
+Entities are plain `number`s (recycled slots); components are typed binary schemas stored SoA (one typed array per field). See the [ECS guide](./docs/ecs.md) for `defineComponent`, the `World` API, the fields API, the four system patterns, the despawn lifecycle, cross-entity writes, and the one-component-per-type rule.
+
+## GameLoop
+
+`GameLoop` is the heartbeat. It runs a **fixed-rate tick** for game logic and a **variable-rate render** with interpolation. Use as a base class or instantiate directly.
+
+```ts
+const loop = new GameLoop({
+  type: 'client',
+  // 'client' | 'server-immediate' | 'server-timeout' | 'manual-client' | 'manual-server'
+  tickRate: 20,    // ticks per second
+});
+
+// Tick lifecycle (every payload carries { tick, deltaTime, input }; `input` is
+// the snapshot on tick events and the live peek on render — only on client loops):
+loop.events.on('sync',      ({ tick, deltaTime, input })                => { /* netcode pulls interpolated state */ });
+loop.events.on('pre-tick',  ({ tick, deltaTime, input })                => { /* capture PREV transforms for GPU lerp */ });
+loop.events.on('tick',      ({ tick, deltaTime, input })                => { /* world.runSystems(deltaTime) */ });
+loop.events.on('post-tick', ({ tick, deltaTime, input })                => { /* netcode emits snapshot */ });
+loop.events.on('render',    ({ alpha, deltaTime, input })               => { renderer.render(alpha); });  // client loops only
+
+// Lifecycle events (fire on the matching method call):
+loop.events.on('start',        ({ startedAt })                          => {});  // ms timestamp
+loop.events.on('stop',         ({ stoppedAt })                          => {});
+loop.events.on('toggle-pause', ({ paused, lastToggledAt, lastToggleTick }) => {});  // fires on pause() AND resume()
+loop.events.on('skip',         ({ ticks })                              => {});  // accumulator overran; N ticks were dropped
+
+loop.start();
+loop.stop();
+loop.pause();
+loop.resume();
+loop.step(deltaTime);           // advance one frame manually — for 'manual-client' / 'manual-server' types and tests
+loop.fps;                       // current FPS (read-only)
+loop.options.tickRate;          // configured tick rate (loop.options is the full config you passed)
+loop.ticker;                    // underlying FixedTicker
+loop.ticker.rate;
+```
+
+`render` (and its `alpha`) only exists on `'client'` / `'manual-client'` loops; server loops never emit it. Watch `'skip'` to detect when the simulation can't keep up with the tick rate (the loop drops ticks rather than spiralling).
+
+### Canonical tick patterns
+
+```ts
+// Pattern 1 — input + deltaTime. Movement is speed × deltaTime, and input
+// comes from the loop, not from DOM listeners.
+loop.events.on('tick', ({ input, deltaTime }) => {
+  const speed = MOVE_SPEED * deltaTime;
+
+  if (input.keys['KeyW']?.down) forward += speed;
+  if (input.keys['KeyD']?.down) strafe  += speed;
+});
+
+// Pattern 2 — deterministic time. `tick` counts fixed simulation steps; use
+// it instead of Date.now() / performance.now() (which break replays and
+// prediction). `tick / loop.ticker.rate` converts to seconds since start.
+loop.events.on('tick', ({ tick }) => {
+  const t = (tick / loop.ticker.rate) * FIG8_SPEED;
+  handle.setPosition(Math.sin(t) * 2, 0, Math.cos(t) * 2);
+});
+```
+
+`deltaTime` is supplied by the loop (always `1 / tickRate` seconds on tick events) — do not build your own clock.
+
+### Scheduled callbacks
+
+Replace `setInterval` with `every` and `setTimeout` with `in`. Both are loop-bound schedules that pause/resume with the game and fire on fixed ticks:
+
+```ts
+const id = loop.every(2).seconds(spawnWave);       // every 2 wall-clock seconds
+loop.every(500).milliseconds(() => client.ping());  // every 500 ms
+loop.every(3).ticks(applyStatusEffect);             // every 3rd tick
+
+loop.in(3).seconds(closeGate);                      // once, 3 seconds from now
+loop.in(250).milliseconds(flashBanner);             // once, 250 ms from now
+loop.in(10).ticks(applyOnce);                       // once, after 10 ticks
+
+loop.clearSchedule(id);         // cancel one
+loop.clearSchedules();          // cancel all
+```
+
+The unit resolves to tick count (`count * tickRate`), so schedules fire deterministically — same tick count always runs the same callbacks. `every` realigns from the current tick on a long frame; `in` removes itself after firing and its id becomes stale. `maxSchedules` option (default 32) caps the pool at construction.
+
+### Driver types
+
+- `'client'` — `requestAnimationFrame` driver. Renders at display refresh rate; supplies `alpha` (0..1) for frame interpolation.
+- `'server-immediate'` — `setImmediate` driver. Runs as fast as the event loop allows. Default for Node/Bun servers.
+- `'server-timeout'` — `setTimeout(1ms)` driver. Lower CPU than `server-immediate`, still tight enough for games.
+- `'manual-client'` / `'manual-server'` — no internal driver. You call `loop.step(deltaTime)` yourself. Use for tests, multi-instance simulations, or when you own the clock.
+
+```ts
+// Manual mode — drive multiple loops from one clock
+const loops = [
+  new GameLoop({ type: 'manual-server', tickRate: 30 }),
+  new GameLoop({ type: 'manual-server', tickRate: 20 }),
+  new GameLoop({ type: 'manual-server', tickRate: 15 }),
+];
+
+setInterval(() => {
+  for (const l of loops) l.step(1 / 60);
+}, 1000 / 60);
+```
+
+### Frame interpolation (GPU lerp)
+
+For smooth motion at low tick rates (e.g. 15 Hz simulation, 144 Hz render), the renderer interpolates between two transform snapshots. **Call `renderer.storePreviousState()` in `pre-tick`** so the renderer has a "previous" frame to lerp from:
+
+```ts
+loop.events.on('pre-tick', () => renderer.storePreviousState());
+loop.events.on('tick',     ({ deltaTime }) => world.runSystems(deltaTime));
+loop.events.on('render',   ({ alpha }) => renderer.render(alpha));
+```
+
+Without `storePreviousState`, motion snaps each tick at low tick rates.
+
+### Tick phases — netcode integration
+
+When using `murow/netcode`, the engine reserves phases:
+
+```
+Server tick:                          Client tick:
+┌─────────────────────────────────┐   ┌─────────────────────────────────┐
+│ sync       no-op                │   │ sync       interpolated state   │
+│ pre-tick   user                 │   │ pre-tick   user (PREV capture)  │
+│ tick       user (systems, etc.) │   │ tick       user (sendIntent...) │
+│ post-tick  snapshot + despawn   │   │ post-tick  no-op                │
+└─────────────────────────────────┘   │ render     user, at framerate   │
+                                      └─────────────────────────────────┘
+```
+
+---
+
+## FixedTicker
+
+Standalone fixed-timestep ticker if you don't want a full `GameLoop`. Wraps a variable `deltaTime` from the driver into deterministic fixed steps.
+
+```ts
+const ticker = new FixedTicker({
+  rate: 30,                                   // ticks per second
+  onTick: (deltaTime, tick) => { /* deltaTime = 1/30 always */ },
+  onTickSkipped: (skipped) => { /* fired when accumulator overran */ },
+});
+
+ticker.tick(variableDt);    // call once per frame
+ticker.alpha;               // 0..1 — fraction toward next tick, for render interpolation (clamped, never > 1)
+ticker.rate;                // ticks per second
+ticker.intervalMs;          // 1000 / rate — handy for sizing interpolation delay in ms
+ticker.accumulatedTime;     // seconds accumulated toward the next tick
+```
+
+---
+
+## Driver
+
+Low-level loop driver. `GameLoop` uses these internally; you only need this if you're not using `GameLoop`.
+
+```ts
+const driver = createDriver('client', (deltaTime) => { /* every frame */ });
+// 'client' uses requestAnimationFrame; 'server' uses setImmediate
+driver.start();
+driver.stop();
+```
+
+`deltaTime` is always in **seconds**, not milliseconds.
+
+---
+
+## EventSystem
+
+Callback-based event dispatcher used internally (by `GameLoop`, `GameServer`, `GameClient`) and available for your own use. Faster than DOM `EventTarget` and TypeScript-friendly.
+
+```ts
+interface FooProps { foo: string; }
+interface BarProps { bar: number; }
+
+const events = new EventSystem<[
+  ['foo', FooProps],
+  ['bar', BarProps],
+]>({ events: ['foo', 'bar'] });
+
+events.on('bar', ({ bar }) => { /* ... */ });
+events.once('foo', ({ foo }) => { /* runs once */ });
+events.emit('bar', { bar: 42 });
+events.off('bar', handler);
+events.clear();          // remove all listeners
+events.clear('bar');     // remove all listeners for one event
+```
+
+---
+
+## Input
+
+`GameLoop` wires up input automatically — the `tick` payload's `input` is an `InputSnapshot`. If you're not using `GameLoop`, set up `InputManager` directly.
+
+To supply your own manager(s), pass `inputManager` (one) or `inputManagers` (several, OR-merged into the single tick snapshot — e.g. keyboard + gamepad; the pointer comes from the most active source). The loop then attaches **no** browser source, so call `manager.listen(source)` yourself. Swap at runtime with `loop.setInputManager(m | null)` / `loop.setInputManagers(list)` (`[]`/`null` restores the loop's own browser manager); read the active set with `loop.inputManager` / `loop.inputManagers`.
+
+### From inside the loop (typical)
+
+```ts
+loop.events.on('tick', ({ input }) => {
+  // Keys — DOM `code` strings: KeyW, Space, ShiftLeft, ArrowUp, Digit1, ...
+  if (input.keys['KeyW']?.down)     { /* held this tick */ }
+  if (input.keys['Space']?.hit)     { /* pressed this tick (edge) */ }
+  if (input.keys['Space']?.released){ /* released this tick (edge) */ }
+
+  // Mouse
+  if (input.mouse.left.down) { /* ... */ }
+  if (input.mouse.right.hit) { /* ... */ }
+  const { x, y } = input.mouse.position;        // CSS pixels, top-left origin
+  const dx = input.mouse.delta.position.x;      // movement since last tick
+  const dy = input.mouse.delta.position.y;
+  const sx = input.mouse.delta.scroll.x;        // scroll wheel delta
+  const sy = input.mouse.delta.scroll.y;
+});
+```
+
+- `.down` = held; `.hit` = pressed *this* tick only (edge); `.released` = released this tick.
+- Mouse Y is screen-space (top = 0). Flip it if you need world-Y-up: `worldY = canvas.height - input.mouse.position.y`.
+- Use DOM `code` strings — `KeyW`, never `'w'`.
+
+**Wrong → right.** An LLM's first instinct is DOM listeners; the loop already does this — no listener cleanup needed:
+
+```ts
+// ❌ Don't:
+window.addEventListener('keydown', ...)
+window.addEventListener('keyup', ...)
+
+// ❌ Don't (manual key tracking):
+const keys = new Set<string>();
+window.addEventListener('keydown', (e) => keys.add(e.code));
+window.addEventListener('keyup',   (e) => keys.delete(e.code));
+
+// ✅ Do:
+loop.events.on('tick', ({ input }) => {
+  if (input.keys['KeyW']?.down) { /* held */ }
+  if (input.keys['KeyR']?.hit)  { /* pressed this tick */ }
+});
+```
+
+### Standalone `InputManager`
+
+```ts
+import { InputManager, BrowserInputSource } from 'murow/core/input';
+
+type Vector2 = { x: number; y: number };
+type ButtonState = { down: boolean; hit: boolean; released: boolean };
+
+type InputSnapshot = {
+  keys: Record<string, ButtonState>;
+  mouse: {
+    position: Vector2;
+    delta: { position: Vector2; scroll: Vector2 };
+    left: ButtonState;
+    middle: ButtonState;
+    right: ButtonState;
+  };
+};
+
+const input = new InputManager();
+input.listen(new BrowserInputSource(document, document.body));
+
+const snap = input.snapshot();   // frozen copy — computes hit/release. Use in 'tick'
+const live = input.peek();        // live state — no hit/release. Use for render-rate logic
+input.unlisten();
+```
+
+Custom input sources implement `InputEventSource`:
+
+```ts
+interface InputEventSource {
+  attach(handlers: InputHandlers): void;
+  detach(): void;
+}
+
+type InputHandlers = {
+  keydown:   (e: KeyboardEvent) => void;
+  keyup:     (e: KeyboardEvent) => void;
+  mousemove: (e: MouseEvent) => void;
+  mousedown: (e: MouseEvent) => void;
+  mouseup:   (e: MouseEvent) => void;
+  wheel:     (e: WheelEvent) => void;
+  swipe:     (direction: 'up' | 'down' | 'left' | 'right') => void;
+  pinch:     (scale: number) => void;
+};
+```
+
+**Mobile / touch.** `BrowserInputSource` listens on **Pointer events** (`pointerdown`/`pointermove`/`pointerup`), so touch and mouse both flow into `input.mouse.*` transparently — touch-drag drives `mouse.position` / `mouse.left`, and `MouseLook`'s drag fallback works on touch out of the box. **`swipe` and `pinch` are interface stubs that do nothing** in the core input layer (gesture recognition is expected to live above it); don't rely on them firing. For on-screen mobile controls, wire your own DOM buttons to feed movement (the cube-arena example uses `pointerdown`/`pointerup` on HTML buttons that set boolean flags read each tick) rather than expecting gesture events.
+
+### `MouseLook` — yaw/pitch with Pointer Lock + drag fallback
+
+```ts
+interface AxisOptions {
+  initial?: number;       // radians, default 0
+  min?: number;           // radians, default -Infinity (yaw wraps freely)
+  max?: number;           // radians, default +Infinity
+}
+
+interface MouseLookOptions {
+  sensitivity?: number;                       // radians/pixel, default 0.002
+  yaw?: AxisOptions;                          // default unbounded
+  pitch?: AxisOptions;                        // default min: -PI/2 + 0.01, max: PI/2 - 0.01
+  invertX?: boolean;                          // default false
+  invertY?: boolean;                          // default false (flight-sim style if true)
+  drag?: boolean;                             // default true — drag-to-look fallback on iOS
+  dragButton?: 'left' | 'middle' | 'right';   // default 'left'
+}
+
+const look = new MouseLook({
+  sensitivity: 0.002,
+  yaw:   { initial: 0 },
+  pitch: { initial: 0, min: -Math.PI/2 + 0.01, max: Math.PI/2 - 0.01 },
+  drag: true,
+});
+
+canvas.addEventListener('click', () => {
+  look.lock(canvas).catch(() => { /* iOS — drag-to-look takes over */ });
+});
+
+loop.events.on('tick', ({ input }) => {
+  look.update(input);
+
+  // FPS-style: aim along forward
+  const [px, py, pz] = renderer.camera.position;
+  const [fx, fy, fz] = look.forward;
+  renderer.camera.setTarget(px + fx, py + fy, pz + fz);
+
+  // OR third-person orbit:
+  const [cx, cy, cz] = look.orbit([targetX, targetY, targetZ], distance);
+  renderer.camera.setPosition(cx, cy, cz);
+  renderer.camera.setTarget(targetX, targetY, targetZ);
+});
+
+look.yaw;                  // public mutable — set directly to drive cutscenes
+look.pitch;                // public mutable
+look.locked;               // boolean — true while Pointer Lock is held
+look.forward;              // Float32Array(3) — shared, do not retain
+look.right;                // Float32Array(3) — shared
+look.up;                   // Float32Array(3) — shared
+look.unlock();
+look.destroy();
+```
+
+Forward / right / up share a single `Float32Array(3)` reused per call — copy values out if you need to keep them past the next read. `yaw` and `pitch` are public mutable fields; you can write to them directly to drive cutscenes or auto-rotate, then resume from your written state by calling `update(input)` again.
+
+### `ScrollZoom` — scalar driven by mouse wheel
+
+```ts
+const zoom = new ScrollZoom({
+  initial: 8,
+  min: 3,
+  max: 20,
+  sensitivity: 0.005,    // negative to invert direction
+});
+
+loop.events.on('tick', ({ input }) => {
+  zoom.update(input);
+  const c = look.orbit(target, zoom.value);
+  // ...
+});
+
+zoom.value;    // public mutable
+```
+
+There's no bundled `FpsCamera` or `TpsCamera` — compose `MouseLook` + `ScrollZoom` + the renderer camera in your own code. The boilerplate is 2-3 lines per tick and games want different mixes (idle rotation, screen shake, wall collision).
+
+---
+
+## Audio
+
+`murow/core/audio` — a pure `AudioManager` over a swappable `AudioOutput` (`WebAudioOutput` in the browser, `NullAudioOutput` on the server/tests), the same manager+adapter split as input. Dimensionality follows the **simulation**, not the renderer: `dimension: '2d' | '3d'` (a 2D game rendered in 3D uses 2D audio). Spatial tuning is explicit, not hardcoded: `panRange` (2D pan width — set to half the viewport's world width) and per-source `distance: { reference, rolloff, max }` (also settable as a manager-wide default). 2D panning is listener-relative (feed `forwardX`/`forwardY` so a rotating camera pans correctly); 2D and 3D share the same inverse distance model.
+
+```ts
+import { AudioManager } from 'murow/core/audio';
+
+const audio = new AudioManager({ clips: assets.audio }); // web output by default; null on server
+
+const waterfall = audio.play({
+  clip: 'waterfall',
+  position: [40, 0, 12], loop: true,
+  distance: { reference: 4, rolloff: 1.5, max: 40 },
+});
+
+loop.events.on('tick', () => {
+  audio.setListenerPosition(x, y, z);        // zero-allocation; usually the camera
+  audio.setListenerOrientation(fx, fy, fz);
+  waterfall.setPosition(40, 0, 12);
+  audio.update(1 / 20);                      // distance culling + fade-out completion
+});
+waterfall.stop();
+```
+
+- `play({ clip, position, ... })` → `SourceHandle` (`setPosition`, `setDistance`, `setDirection`, `setVolume`, `setPaused`, `fade`, `stop`). `clip` = id or `AudioClip`; `position` = `[x, y]` or `[x, y, z]`; `direction` = `[x, y, z]` (3D cone). `z`/`direction` are ignored in 2D. `loop: true` keeps it until `stop()`.
+- `destroy()` stops everything (idempotent); afterwards `play` throws and other mutators no-op.
+- `playOnce({ clip, position, ... })` — fire-and-forget, freed when it ends.
+- `setListenerPosition(x, y, z?)` / `setListenerOrientation(fx, fy, fz?)` — zero-allocation per-tick pose; `setListener(state)` copies a pose object.
+- `update(deltaTime)` — distance culling + fade-out completion; `setVolume({ category?, volume, seconds? })` (`category` defaults to `'master'`; `setVolume(volume)` is master shorthand), `getVolume(category?)`.
+- Fades: `handle.fade({ to, seconds, stopAfter? })` subsumes fade-in/out/to. Fades from the current volume and **runs on the audio clock** (real-time) — never step it on the tick. Live spatial updates (pan/attenuation/position) are smoothed (`setTargetAtTime`); spawn writes directly.
+- Categories: `'master' | 'music' | 'sfx' | 'ambient' | 'voice' | 'ui'` (`master` is the final output bus). A source's bus is `opts.category ?? clip.category ?? 'sfx'`. Volumes are non-negative linear multipliers that multiply: `source.volume × category.volume × master.volume` (× distance attenuation), each defaulting to 1; `> 1` amplifies, negatives clamp to 0.
+- Events: `audio.events` → `source-started`, `source-ended` (clip finished), `source-stopped` (`stop()`), `source-evicted` (budget steal).
+- `maxSources` (default 64): past it, the farthest non-`music` source is stolen.
+
+**Clips are assets.** `AudioBucket` builds on the generic `Bucket` and surfaces them as `assets.audio`. A spec can carry playback defaults (`category`, `volume`, `distance: { reference, rolloff, max }`); `play` options override them, else the manager default (`distance`) or `1`. The parser only fetches bytes; decoding is the output's job, so loading needs no audio device:
+
+```ts
+const clips = new AudioBucket({ decode: (data, spec) => output.decode(data, spec) })
+  .add({ type: 'audio', id: 'theme', src: '/music/theme.ogg', category: 'music' });
+await clips.load();
+clips.get('theme'); // AudioClip
+```
+
+**Formats & failure.** There is no extension check — `decode` calls the browser's `AudioContext.decodeAudioData` (WAV/MP3/AAC/M4A/Ogg/FLAC, browser-dependent; Safari does not decode Ogg/Opus). A fetch error or an unsupported/corrupt file rejects the **whole** `assets.load()` (the generic `Bucket` uses `Promise.all`), so don't mix required and optional clips in one bucket.
+
+**Do not** attach audio to the renderer or reach for `renderer.audio`. `AudioManager` is a client-side sibling of the renderer — pass the same `assets` to both. On the server, omit `output` (or pass `NullAudioOutput`); the manager is a safe no-op.
+
+---
+
+## Math & Utilities
+
+```ts
+lerp(a, b, t);                       // linear interpolation, unclamped (allows extrapolation)
+
+generateId();                        // 16-char hex string, cryptographically random (no args)
+
+const rng = new SimpleRNG(0xC0FFEE); // deterministic 32-bit LCG, faster than Math.random
+rng.rand();                          // [0, 1)
+rng.range(min, max);                 // float in [min, max)
+rng.int(min, max);                   // integer in [min, max] inclusive
+rng.chance(0.3);                     // true 30% of the time
+rng.pick([a, b, c]);                 // random element
+rng.seed(42);                        // reset
+```
+
+Use `SimpleRNG` (not `Math.random`) wherever you need determinism: predictions, lockstep simulations, replays, procgen.
+
+### `Ray2D` / `Ray3D` — zero-allocation intersection
+
+```ts
+const ray = new Ray2D();
+ray.set(0, 0, 1, 0);                          // origin (0,0), direction +X (auto-normalized)
+ray.intersectsSegment(ax, ay, bx, by);        // number | null
+ray.intersectsCircle(cx, cy, r);
+ray.intersectsAABB(minX, minY, maxX, maxY);
+const [x, y] = ray.at(t);                     // reuses internal buffer
+
+const r3 = new Ray3D();
+r3.set(0, 0, 0, 0, 0, 1);
+r3.intersectsPlane(nx, ny, nz, d);            // plane equation n.x = d
+r3.intersectsSphere(cx, cy, cz, r);
+r3.intersectsAABB(minX, minY, minZ, maxX, maxY, maxZ);
+r3.intersectsTriangle(ax, ay, az, bx, by, bz, cx, cy, cz);  // Moller-Trumbore
+const [x, y, z] = r3.at(t);
+
+// Entry tests for PICKING: nearest front-facing surface only. Origin-inside
+// and fully-behind both return null (you only pick surfaces facing you).
+r3.entrySphere(cx, cy, cz, r);
+r3.entryBox(cx, cy, cz, halfX, halfY, halfZ);     // center + half-extents
+r3.entryCylinder(cx, cy, cz, r, height);          // Y-axis aligned
+```
+
+`intersects*` return the parametric distance `t` to the first hit (entry, or exit if the origin is inside), or `null`. `entry*` differ by rejecting origin-inside and behind-origin cases — the correct semantic for picking.
+
+### Picking via camera
+
+```ts
+// 3D picking
+const ray = renderer.camera.screenToRay(input.mouse.position.x, input.mouse.position.y);
+const t = ray.intersectsPlane(0, 1, 0, 0);   // hit the ground plane y=0
+if (t !== null) {
+  const [wx, wy, wz] = ray.at(t);
+}
+
+// 2D picking
+const [wx, wy] = renderer.camera.screenToWorld(mouseX, mouseY);
+```
+
+### Hitboxes & Picking — `Hitbox`, `HitboxLibrary`, `Raycaster`
+
+Pure-CPU collision shapes, shared between the renderer (client picking), game logic, and a headless server. All in `murow/core`, no GPU.
+
+A `Hitbox` is a named set of shapes in model-local space, scaled by instance scale at test time. Mode (`'2d'` | `'3d'`) gates the available shapes and accumulates part names into the type.
+
+```ts
+import { Hitbox, HitboxLibrary } from 'murow';
+
+// 3D shapes: sphere | box | cylinder. 2D shapes: circle | rect | capsule.
+const humanoid = new Hitbox('3d')
+  .add('body', { shape: 'cylinder', radius: 50, height: 120, offset: [0, 40, 0] })
+  .add('head', { shape: 'sphere', radius: 28, offset: [0, 130, 0] });
+
+// A library is the canonical named registry. Declared in shared code so the
+// renderer, game logic, and server all reference the same definitions.
+const lib = new HitboxLibrary('3d')
+  .add('humanoid', humanoid)
+  .add('crate', new Hitbox('3d').add('body', { shape: 'box', size: [1, 1, 1] }));
+
+lib.get('humanoid');        // -> Hitbox  (name autocompletes/typo-checks)
+lib.at(0);                  // -> Hitbox  (by index, for ECS components storing a u8 archetype)
+lib.indexOf('humanoid');    // -> 0
+```
+
+Attach the library to the prefab bucket (via `AssetBucket`) so prefabs reference hitboxes by name:
+
+```ts
+const assets = new AssetBucket('3d')
+  .prefabs(({ bucket }) => bucket
+    .hitboxes(lib)                                     // optional; narrows the `hitbox` field
+    .add({ type: 'gltf', id: 'jinx', src: '/jinx.glb', hitbox: 'humanoid' }));  // autocompletes
+```
+
+**Renderer picking.** `renderer.raycast` casts against the cursor. A hit carries the instance handle, the world point, the distance, and the struck part name.
+
+```ts
+loop.events.on('tick', ({ input }) => { renderer.raycast.update(input); });   // once per tick
+
+const hit = renderer.raycast.hit({ filter: (h) => h.prefabId === 'jinx' });
+if (hit) {
+  hit.handle;            // MeshInstanceHandle (instance + .prefabId)
+  hit.part;              // 'head' | 'body' | null   <- null = default-bound hit
+  hit.point;             // [x, y, z]
+  hit.distance;
+}
+renderer.raycast.hitAll();           // all hits, nearest first (reused array)
+const memo = renderer.raycast.memo({ filter });  // retained query, lazily recomputed on update()
+
+// Stateless pick -- no update()/state needed. `screen` defaults to the canvas
+// center (reticle) and `camera` to the renderer's camera.
+// With `filter` -> one nearest hit (or null); without -> all hits, nearest first.
+const hit = renderer.raycast.cast({ filter });                    // RaycastHit | null
+const all = renderer.raycast.cast();                              // RaycastHit[]
+const at  = renderer.raycast.cast({ screen: [sx, sy], camera });  // explicit point / viewport
+```
+
+`input.mouse.position` is canvas-relative CSS pixels (top-left origin). While **Pointer Lock** is held there is no on-screen cursor, so it reports the viewport center; `update(input)` + `hit()` therefore picks the reticle identically locked or unlocked. For event-driven picks off the cursor, pass `cast({ screen: [clientX - rect.left, clientY - rect.top] })`; Pointer Lock freezes `clientX/clientY`, so drive locked picking from `input` (center), not DOM events.
+
+Prefabs **without** a hitbox fall back to the model's axis-aligned bounding box (3D) or the sprite's rendered quad (2D) — picking still works, just coarser. Returned hit objects are pool-backed and valid only until the next `update()`; copy what you keep, or use `memo`.
+
+Hitboxes are static model-space volumes (position + scale, not animated/skinned). This serves hitscan picking and gameplay hit zones (headshots); it is not bone-accurate.
+
+**Headless / server picking.** The `Raycaster` class runs the same tests against any entity source (e.g. an ECS), with no renderer:
+
+```ts
+import { Raycaster } from 'murow';
+import { Ray3D } from 'murow/core/ray';
+
+const caster = new Raycaster()
+  .lookup({
+    query:  () => world.query(Position, Scale, Hitbox),   // candidate ids (a plain array)
+    hitbox: (e) => lib.at(arch[e]),                       // id -> Hitbox | null
+  })
+  .configure({
+    position: () => world.fields(Position),               // { x, y, z } field arrays
+    scale:    () => world.fields(Scale),
+  });
+
+const ray = new Ray3D();
+ray.set(eyeX, eyeY, eyeZ, aimX, aimY, aimZ);
+const top = caster.cast(ray).hit({ filter: (e) => e !== shooter });
+// top.handle = entity id, top.part = 'head', top.distance, top.point
+```
+
+`Raycaster` is dimension-agnostic at construction and depends on neither the ECS nor a renderer — `lookup`/`configure` carry world knowledge as closures. It owns a reused hit buffer; `cast` allocates nothing per entity.
+
+### `NavMesh` — pathfinding with dynamic obstacles
+
+```ts
+const nav = new NavMesh('grid');             // 'grid' (A*) or 'graph' (line-of-sight + grid fallback)
+
+const circleId = nav.addObstacle({ type: 'circle', pos: { x: 5, y: 5 }, radius: 2 });
+const rectId   = nav.addObstacle({ type: 'rect',   pos: { x: 2, y: 3 }, size: { x: 4, y: 2 } });
+const polyId   = nav.addObstacle({
+  type: 'polygon',
+  pos: { x: 10, y: 5 },
+  points: [ { x: 0, y: 0 }, { x: 2, y: 0 }, { x: 1, y: 2 } ],   // LOCAL coordinates (0,0-based)
+});
+
+nav.moveObstacle(rectId, { x: 8, y: 4 });
+nav.removeObstacle(circleId);
+nav.getObstacles();                                                          // current obstacle list
+
+const path = nav.findPath({ from: { x: 1, y: 1 }, to: { x: 10, y: 8 } });   // ({x,y})[]
+```
+
+(`from`/`to` and path points are plain `{ x: number; y: number }` literals — there's no exported `Vec2`.)
+
+For 20+ concurrent path queries, enable workers — pathfinding then returns `Promise<({x,y})[]>`:
+
+```ts
+const nav = new NavMesh('grid', { workers: true, workerPoolSize: 4, workerPath: '/navmesh.worker.js' });
+const path = await nav.findPath({ from, to });
+// In the BROWSER, workerPath (URL to the worker script) is REQUIRED when workers is on.
+// On Node/Bun it's handled automatically and can be omitted.
+
+// 'auto' returns sync OR async depending on load
+const nav2 = new NavMesh('grid', { workers: 'auto' });
+const result = nav2.findPath({ from, to });
+const path2 = result instanceof Promise ? await result : result;
+```
+
+### `Crowd` — agents over a navmesh
+
+`new Crowd({ navmesh, capacity?, radius?, speed?, separation?, waypointRadius?, maxWaypoints? })` manages 2D agents on a `NavMesh`. `crowd.add({ x, y })` returns an `AgentHandle` (`setGoal`, `clearGoal`, `stop`/`resume`, `teleport`, `x`/`y`/`arrived`/`hasGoal`, `cellX`/`cellY`/`cellChanged`, `speed`, `radius`, `destroy`) or `null` at capacity. `crowd.update(dt)` re-paths agents whose goal changed or whose navmesh `version` bumped, follows waypoints, separates neighbors, and integrates. `findPath` is called synchronously (a worker navmesh returns a `Promise` and is skipped). `crowd.each(cb)`, `crowd.remove(handle)`, `crowd.clear()`, `crowd.count`.
+
+### `SpatialGrid` / `SpatialHash` / `Quadtree` / `Octree` — spatial partitioning
+
+Neighbor/overlap queries for crowd separation, broadphase picking, vision, batching — pure CPU, headless. All share [`SpatialIndex`](./packages/murow/src/core/spatial/spatial-index.ts): `insert(id, bounds)`, `remove(id)`, `update(id, bounds)`, `query(bounds, results)` (results is a reused array, cleared per call — zero-GC), `clear()`, `size`. Bounds are `{ minX, minY, maxX, maxY }` (a point is `min === max`); the octree uses the 3D twin. Results may include ids whose exact box does not overlap (cell/bucket granularity) — re-test at the call site. `SpatialGrid` (bounded, exact) and `SpatialHash` (unbounded, hashed) hold ids in `[0, capacity)` and use typed arrays (no `Map`/`Set`); `Quadtree`/`Octree` are dynamic trees for clustered data.
+
+```ts
+import { SpatialHash } from 'murow/core/spatial';
+const grid = new SpatialHash({ cellSize: 8, capacity: 4096 });
+grid.insert(id, { minX: x, minY: y, maxX: x, maxY: y });
+const nearby: number[] = [];
+grid.query({ minX: px - r, minY: py - r, maxX: px + r, maxY: py + r }, nearby);
+```
+
+### `Logger` — shared structured logging
+
+```ts
+import { Logger } from 'murow/core';
+const log = new Logger();                          // [murow] … -> console
+const net = new Logger({ prefix: 'net' });         // [net] …
+new Logger({ sink: (level, message, details) => telemetry[level](message, details) });
+const quiet = Logger.none;                          // discards
+const resolved = Logger.resolve(debugOption);       // boolean | Logger -> Logger
+```
+
+Renderers/systems accept `debug?: boolean | Logger`; `true` uses a console logger, an object routes through it.
+
+### `HTMLDom` — world-anchored HTML overlays
+
+Screen-space HUD (React/HTML) and world-anchored overlays (damage numbers, nameplates, health bars) are covered in the [UI guide](./docs/ui.md).
+
+### `FreeList` — O(1) slot allocator (used internally by renderers and ECS)
+
+```ts
+const pool = new FreeList(1024);
+const idx = pool.allocate();          // returns -1 if pool is exhausted
+pool.free(idx);                       // throws on double-free
+pool.hasAvailable();
+pool.getAvailableCount();
+pool.getAllocatedCount();
+```
+
+### `SlotMap` / `SlotSet` — dense membership for integer ids
+
+`SlotMap` allocates slots from a `FreeList` and keeps live ones packed (`activeSlots`) with a sparse index for O(1) `has`/`remove` — the typed replacement for `Map<id, handle>` you iterate every frame. `SlotSet` is the same dense/sparse membership without the allocator, for externally chosen ids (e.g. ECS entity ids). `SlotStore<TId, T>` layers an object array on a `SlotMap` for items keyed by a non-slot id.
+
+```ts
+import { SlotMap, SlotSet, SlotStore } from 'murow/core/slot-map';
+
+const slots = new SlotMap(1024);
+const slot = slots.add();             // -1 when exhausted
+slots.remove(slot);
+slots.has(slot);
+for (let i = 0; i < slots.size; i++) use(slots.activeSlots[i]);
+
+const members = new SlotSet(1024);    // caller owns id allocation
+members.add(42);                      // false if out of range or already present
+members.has(42);
+```
+
+### `Ring` / `RingStore` / `RingBuffer` — fixed-capacity oldest-eviction
+
+Fixed rings that overwrite the oldest entry when full. Distinct from `FreeList`/`SlotMap`: those reuse *freed* slots and can fail; a ring never frees and never fails. Use for bounded histories and cosmetic pools (decal marks, trails, floating text, input/lag-comp history).
+
+```ts
+import { Ring, RingStore, RingBuffer } from 'murow/core/ring';
+
+const voices = new Ring(8);              // u32 values (ids/flags)
+voices.push(42); voices.oldest();
+
+const decals = new RingStore({ capacity: 256, create: () => ({ x: 0, y: 0, cell: 0 }) });
+const slot = decals.push();              // recycles the oldest past capacity
+decals.get(slot).x = 3;                  // mutate the reused object in place
+
+const frames = new RingBuffer({ capacity: 64, stride: 256 }); // fixed-stride byte records
+const off = frames.offsetOf(frames.push());
+```
+
+All three iterate oldest to newest (`forEach`), and expose `at(i)` / `slotAt(i)` (0 = oldest), `oldest()`, `newest()`, `size`, `capacity`, `isFull`, `clear()`. Zero allocation after construction.
+
+### `SparseBatcher` — layer/sheet bucketing for draw calls
+
+See the [performance guide](./docs/performance.md) for bucketing/batching.
+
+## Binary Codecs
+
+### `BinaryCodec` — static schemas
+
+Schema-driven binary encoding with automatic buffer sizing.
+
+```ts
+const schema = { id: BinaryCodec.u8, score: BinaryCodec.u16 };
+
+const buffer = BinaryCodec.encode(schema, { id: 1, score: 420 });   // Uint8Array
+const target = { id: 0, score: 0 };
+BinaryCodec.decode(schema, buffer, target);                          // mutates `target`
+```
+
+Available primitive fields (also re-exported at the top level): `u8`, `u16`, `u32`, `i8`, `i16`, `i32`, `f32`, `f64`. All big-endian. Object key order defines field layout.
+
+### `PooledCodec` — zero-allocation codec with object pooling
+
+For high-frequency data (snapshots, intents). Reuses decoded objects via an internal pool — **do not retain decoded objects across calls**.
+
+```ts
+const codec = new PooledCodec({ x: f32, y: f32 });
+
+const buf = codec.encode({ x: 1.5, y: 2.5 });
+const decoded = codec.decode(buf);       // reused object — copy fields if needed
+codec.release(decoded);                  // return to pool
+```
+
+PooledCodec supports nested schemas, arrays of objects (via `PooledArrayDecoder` / `PooledArrayEncoder`), strings (`BinaryCodec.string(maxLen)`), and primitive fields. Fields auto-initialize via `toNil()` when acquired from the pool.
+
+```ts
+const SnapshotSchema = {
+  tick: u16,
+  updates: {
+    positions: new PooledCodec({ x: f32, y: f32 }),   // array-of-objects
+    target: { id: u32, name: BinaryCodec.string(32) },
+  },
+};
+```
+
+---
+
+## Protocol Layer
+
+Lower-level codec primitives for networked messages.
+
+**Defined protocol (recommended for netcode).** `defineProtocol` bundles intents, RPCs, and custom messages with a version and one schema fingerprint:
+
+```ts
+import { defineProtocol } from 'murow/protocol';
+import { f32, u16 } from 'murow';
+
+const protocol = defineProtocol({
+  version: 1,
+  intents: { move: { dx: f32, dz: f32 } },
+  rpcs: { buy: { item: u16 } },
+});
+
+protocol.fingerprint; // version + every schema
+```
+
+Pass the same object to `GameServer` and `GameClient`. `defineIntents` / `defineRpcs` / `defineSnapshots` remain for raw registries. `murow/netcode` wraps these with type inference — use these directly only when you need custom message flows.
+
+### Intents — client → server
+
+```ts
+enum IntentKind { Move = 1, Shoot = 2 }
+
+const MoveIntent = defineIntent({
+  kind: IntentKind.Move,
+  schema: { dx: f32, dy: f32 },   // `kind` and `tick` are added automatically
+});
+
+type MoveIntent = typeof MoveIntent.type;
+// → { kind: 1, tick: number, dx: number, dy: number }
+
+const registry = new IntentRegistry();
+registry.register(MoveIntent.kind, MoveIntent.codec);
+
+// Client
+const buf = registry.encode({ kind: IntentKind.Move, tick, dx: 1, dy: 0 });
+socket.send(buf);
+
+// Server
+socket.on('data', (buf: Uint8Array) => {
+  const kind = buf[0];
+  const intent = registry.decode(kind, buf);
+});
+```
+
+### Snapshots — server → client
+
+`Snapshot<T> = { tick: number, updates: Partial<T> }`. `applySnapshot` deep-merges into your state (objects deep, arrays replaced, primitives overwritten).
+
+```ts
+const stateCodec = new PooledCodec({ /* state schema */ });
+const snapshotCodec = new SnapshotCodec(stateCodec);
+
+const buf = snapshotCodec.encode({ tick: 100, updates: { players: { 1: { x: 5 } } } });
+const snap = snapshotCodec.decode(buf);
+applySnapshot(clientState, snap);
+```
+
+For partial-update efficiency, use `SnapshotRegistry` to send only specific update types:
+
+```ts
+const snapshots = new SnapshotRegistry<GameUpdate>();
+snapshots.register('players', new PooledCodec({ players: { /* schema */ } }));
+snapshots.register('score',   new PooledCodec({ score: u32 }));
+
+if (playersChanged) socket.send(snapshots.encode('players', { tick, updates: { players: [...] } }));
+
+// Client
+const { type, snapshot } = snapshots.decode(buf);
+applySnapshot(state, snapshot);
+```
+
+### RPCs — bidirectional one-off events
+
+For match start, achievements, chat — anything that isn't input or state sync.
+
+```ts
+const MatchCountdown = defineRPC({ method: 'matchCountdown', schema: { secondsRemaining: u8 } });
+const BuyItem        = defineRPC({ method: 'buyItem',        schema: { itemId: BinaryCodec.string(32) } });
+
+const rpcs = new RpcRegistry();
+rpcs.register(MatchCountdown);
+rpcs.register(BuyItem);
+
+// Client → server
+client.sendRpc(BuyItem, { itemId: 'long_sword' });
+client.onRpc(MatchCountdown, (rpc) => { showCountdown(rpc.secondsRemaining); });
+
+// Server → client
+server.sendRpc(peerId, MatchCountdown, { secondsRemaining: 10 });
+server.sendRpcBroadcast(MatchCountdown, { secondsRemaining: 3 });
+server.onRpc(BuyItem, (peerId, rpc) => { /* ... */ });
+```
+
+**When to use RPCs:** match lifecycle, achievements, chat, UI feedback.
+**When NOT:** game state (use snapshots), player inputs (use intents), anything late joiners need to know.
+
+---
+
+## Transport and Wire Layer (Agnostic)
+
+`murow/net` is the agnostic base. Its transport and wire entries have no ECS, no snapshots, no prediction, and no entity assignment. Optional ECS helpers, if any, live under `murow/net/ecs` and are not re-exported by default.
+
+- `TransportAdapter` / `ServerTransportAdapter` — implement these for a custom transport.
+- Bundled: Bun WebSocket, browser WebSocket, memory, and virtual network.
+- `murow/net/wire` — message kinds, packet helpers, and `SessionRegistry`.
+
+There is no `ServerNetwork` / `ClientNetwork`. Use `GameServer` / `GameClient` from `murow/netcode`, or build a custom backend on the wire primitives.
+
+### Transports
+
+```ts
+import type { TransportAdapter, ServerTransportAdapter } from 'murow/net';
+
+class MyTransport implements TransportAdapter {
+  send(data: Uint8Array): void { /* copy if you queue it */ }
+  onMessage(handler: (data: Uint8Array) => void): void { /* ... */ }
+  onClose(handler: () => void): void { /* ... */ }
+  close(): void { /* ... */ }
+}
+
+class MyServerTransport implements ServerTransportAdapter<MyTransport> {
+  onConnection(handler: (peer: MyTransport, peerId: string) => void): void { /* ... */ }
+  onDisconnection(handler: (peerId: string) => void): void { /* ... */ }
+  getPeer(peerId: string): MyTransport | undefined { /* ... */ }
+  getPeerIds(): string[] { /* ... */ }
+  close(): void { /* ... */ }
+}
+```
+
+If a transport queues or retains the buffer after `send()` returns, it MUST copy it. The caller may reuse the memory immediately.
+
+### Wire
+
+```ts
+import {
+  ClientMessage, ServerMessage,
+  packet, packetType, packetPayload,
+  SessionRegistry,
+} from 'murow/net/wire';
+
+const pkt = packet(ServerMessage.Snapshot, payload);
+packetType(pkt);         // ServerMessage.Snapshot
+packetPayload(pkt);      // payload view
+
+const sessions = new SessionRegistry<{ entity: number }>();
+const token = sessions.createToken();
+sessions.hold({ token, data: { entity: 7 }, graceMs: 5000, onExpire: () => { /* expired */ } });
+sessions.resume(token);  // { entity: 7 } or undefined
+```
+
+- `ServerMessage` and `ClientMessage` are the only wire kind tables.
+- `packet` / `packetU32` build a packet; `packetType` / `packetPayload` read one.
+- `SessionRegistry` uses `generateId()` for unpredictable tokens, keeps held sessions in a `SlotMap`, and resumes them by scanning that small set.
+
+There is no UDP adapter yet. Fragmentation, channels, acknowledgements, MTU limits, and pacing belong in the wire layer when they land.
+
+---
+
+## Prediction Primitives (Low-Level)
+
+`IntentTracker` and `Reconciliator` are the building blocks behind `murow/netcode`'s prediction. Use directly only if you need a custom prediction flow.
+
+```ts
+const positionRecon = new Reconciliator<MoveIntent, PositionSnapshot>({
+  onLoadState: (state) => gameClient.setPositions(state),    // rewind to server-auth state
+  onReplay:    (remainingIntents) => remainingIntents.forEach((i) => gameClient.applyMove(i)),
+});
+
+ticker.onTick = (deltaTime, tick) => {
+  if (inputs.has('position')) {
+    const intent = inputs.getAndRemove('position');
+    positionRecon.trackIntent(tick, intent);
+  }
+  gameClient.update(deltaTime);
+};
+
+function onServerSnapshot(snapshot: { tick: number; state: PositionSnapshot }) {
+  positionRecon.onSnapshot(snapshot);   // rewinds + replays unconfirmed intents
+}
+```
+
+---
+
+## Netcode (High-Level Multiplayer)
+
+`murow/netcode` builds authoritative multiplayer over `murow`'s protocol + net primitives: intents, RPCs, snapshot sync, client prediction with rollback, jitter interpolation, interest plugins, and lag compensation. `GameServer`/`GameClient` extend `EventSystem`.
+
+**Protocol.** Define intents, RPCs, and custom messages once with `defineProtocol({ version, intents, rpcs, messages })` and pass the same object to `GameServer` and `GameClient`. Its fingerprint covers the version and every schema; the handshake combines it with the ECS component fingerprint. `defineIntents`/`defineRpcs`/`defineSnapshots` remain for raw registries.
+
+The full design + API reference — networked components and `networked()` options, `defineIntents`/`defineRpcs`/`definePredictions`/`defineHandlers` and the `ctx` surface, server/client constructor options and events, plugins (`AoiGrid`, `LagCompensation`), transports, wire formats, and the "not wired up yet" caveats — is in the [netcode guide](./docs/netcode.md).
+
+`DirtyStateChecker` (from `murow/netcode`) reads the ECS dirty flags that drive snapshots: `count()`, `isDirty()`, `assertDirty()`, `assertClean()`, and `report()`. Use it in tests to prove a snapshot tick clears dirty state and a prediction marks its networked component dirty.
+
+**Custom (non-entity) messages — `defineSnapshots`.** Entity snapshots carry scalar components only. Declare `defineSnapshots({ tiles: { cells: arrayOf({ index: u32, owner: u16 }) } })` and pass it as `protocol.messages` for typed named messages (arrays included); send via `server.sendMessageToPeer`/`broadcastMessage`/`client.sendMessage`, receive via `on('message')` (a discriminated union over the schema map). `arrayOf` is not available in intents or RPCs. Details: [netcode guide](./docs/netcode.md).
+
+## Renderer Abstractions (in `murow`)
+
+`murow` ships abstract renderer contracts and the asset pipeline. Everything here is **pure CPU** — no GPU, no canvas, no device. The `webgpu` (or any) backend is responsible for the upload step.
+
+### Implementing a custom backend
+
+To render with something other than WebGPU, implement the renderer runtime (device + shader compilation + presentation) and plug in the shared managers. Most users never do this — use `murow/webgpu` unless you have a specific reason. See the `@murow/webgpu` package for a reference implementation.
+
+### `AssetBucket` — primary entry point (wraps PrefabBucket + TextureBucket)
+
+See the [asset pipeline guide](./docs/assets.md) for the declare → load → typed-lookup flow.
+
+### `PrefabBucket` — typed asset registry (internal, accessed via `assets.prefabs`)
+
+See the [asset pipeline guide](./docs/assets.md) for prefab specs and the registry.
+
+### Pure CPU helpers
+
+See the [asset pipeline guide](./docs/assets.md) for the pure-CPU parsers (`parseGltf`, `parseSpritesheet`, `SkeletalAnimation`).
+
+### `StateMachine` — zero-GC finite state machine for many entities
+
+```ts
+import { StateMachine } from 'murow';
+```
+
+Fixed-capacity, dense-column state machine for AI, lifecycle, or animation state. One machine definition drives every entity; per-entity state and data live in binary columns indexed by a stable slot. Transitions allocate nothing.
+
+```typescript
+const ai = new StateMachine({
+  initial: 'patrol',
+  capacity: 1024,
+  states: {
+    patrol: { waypoint: u8 },
+    chase:  { targetId: u32 },
+    flee:   { until: u32 },
+  },
+})
+  .add('patrol', {
+    update: (e) => {
+      if (npc.seesEnemy) e.change('chase', npc.target);
+      else patrol(e.waypoint);
+    },
+  })
+  .add('chase', {
+    enter:  (e, targetId) => { e.targetId = targetId; },
+    update: (e) => { if (npc.hp < 20) e.change('flee', tick + 60); },
+  })
+  .add('flee', { update: (e) => { if (e.ticksInState > 60) e.change('patrol'); } });
+
+ai.events.on('change', ({ id, to }) => { if (to === ai.id.chase) playAlert(id); });
+
+// Drive from your loop
+loop.events.on('tick', () => ai.tick());
+```
+
+Key design:
+- **States are numeric** — string names are authoring keys; `ai.id.chase` is the numeric id. Stored as a `u8` column (max 256 states).
+- **Per-state data** is a `BinaryCodec` schema — fields are dense columns, the handle exposes typed properties.
+- **Behavior is shared handlers** (`enter`/`update`/`exit`) registered with `add`, not per-entity objects.
+- **First-transition-wins** in `update` — the first handler to call `e.change` ends that entity's chain for the tick.
+- **No ECS dependency** — the handler closures read whatever they need (components, plain objects, sensors).
+
+API:
+- `new StateMachine({ initial, states, capacity?, maxId?, rng? })`
+- `.add(state, { enter?, update?, exit? }): this` — cumulative, chainable
+- `.spawn(id): Handle` / `.of(id): Handle | null` / `.has(id)` / `.remove(id)`
+- `.tick()` — advance all entities one step
+- `.serialize(id, dv, offset)` / `.restore(id, dv, offset)` — binary snapshot for transport
+- `.events.on('change', ({ id, from, to }) => ...)`
+- Handle properties: `.id`, `.state`, `.stateId`, `.ticksInState`, `.is(name)`, `.change(to, payload?)`, plus typed field accessors from the schema
+
+---
+
+## Render Layers
+
+`renderer.layers` is a `LayerRegistry` on every renderer. It maps names to bits; the default layer is bit 0. Objects carry one bit (`renderLayer`); cameras carry a mask (`camera.mask`). Filtering happens in the per-view cull, so the hot path is plain numbers.
+
+```ts
+const world = renderer.layers.define('world');
+const viewmodel = renderer.layers.define('viewmodel');
+
+renderer.camera.mask = renderer.layers.mask('world', 'viewmodel');
+const rock = renderer.instances.add({ prefab: rockPrefab, renderLayer: world });
+const gun = renderer.instances.add({ prefab: gunPrefab, renderLayer: 'viewmodel' });
+```
+
+- `layers.define(name)` returns the bit and is idempotent. Capacity is 32 bits; `default` is bit 0. `layers.count` is the number defined.
+- Layer events: `add`, `clear`.
+- Pass `maxLayers` (1-32) to size the default registry. It is ignored when `layers` is provided. Pass a `LayerRegistry` to share names between renderers.
+- `layers.mask(...names)` ORs names. `layers.resolveLayer(name | bit)` resolves one layer. `layers.all` matches every bit.
+- Prefabs accept `layer?: string`; an instance's `renderLayer` overrides it.
+- **Sprites use `layer` for sort order.** Visibility on a sprite is `renderLayer`.
+- `camera.mask` defaults to `layers.all`. Raycasts use the camera mask.
+- Render layers are presentation-only: never use them for authority, interest, or physics.
+- Both `WebGPU3DRenderer` and `WebGPU2DRenderer` expose `layers` and accept `{ layers }` to share one registry.
+
+## Cameras
+
+Every renderer exposes `cameras`, a registry. `renderer.camera` is the auto-created primary camera, so single-camera code keeps working. Configure it through the renderer's `camera` option instead of creating a second camera:
+
+```ts
+const renderer = new WebGPU3DRenderer(canvas, { camera: { fov: 65, near: 0.05, far: 100 } });
+const camera = renderer.camera;
+```
+
+`camera: false` disables auto-creation. The primary is resolved lazily, so create it whenever you are ready, including after `init()`:
+
+```ts
+const renderer = new WebGPU3DRenderer(canvas, { camera: false });
+await renderer.init();
+const camera = renderer.cameras.create({ fov: 65, near: 0.05, far: 100 });
+```
+
+```ts
+const main = renderer.cameras.create({ position: [0, 5, -10], target: [0, 0, 0] });
+const minimap = renderer.cameras.create({
+  position: [0, 20, 0],
+  target: [0, 0, 0],
+  fov: 40,
+  rect: { x: 0.72, y: 0.72, width: 0.26, height: 0.26 },
+  priority: 1,
+});
+
+renderer.cameras.setPrimary(main);
+renderer.cameras.remove(minimap);
+```
+
+- `cameras.create(props)` throws when `maxCameras` (default 2) is reached.
+- View fields: `rect` (normalized, top-left origin), `mask`, `enabled`, `priority`, `clearColor`, `clearDepth`, `name`.
+- Views draw in ascending `priority`. The first enabled view clears the color target; later views load unless `clearColor` is set. A clear affects the whole attachment, not the viewport.
+- Camera effects require a full-screen `rect`; partial views skip them.
+- Occlusion culling is enabled only with a single camera view. LOD, directional shadow focus, and the stateful raycast follow the current primary; `setPrimary` takes effect on the next frame.
+- `raycast`, `worldToScreen`, and `storePreviousState` defaults use the primary camera. For a partial rect, screen coordinates for that camera are local to the view.
+- Camera handles have `destroy()`, which refuses to remove the last camera. `get`/`primary` return `undefined` when absent.
+- `cameras.each` is zero-alloc; `all()` and `ordered()` return reused arrays. Events: `add`, `remove`, `primary`.
+- `maxCameras` bounds the registry only; per-view GPU resources are not preallocated.
+
+**Renderer manager capacity and counts.** Creation throws and logs at capacity; it never returns `null`. Counts and capacities live on the manager: `instances.count` / `instances.capacity` / `instances.skinnedCount` / `instances.skinnedCapacity` / `instances.totalCount` / `instances.totalCapacity`, `lights.count`, `cameras.count`, `layers.count`. The renderer no longer exposes `lightCount` or `maxSkinned`.
+
+## Lines, Ribbons, Trails, Beams
+
+`renderer.ribbons` is one manager over one dynamic strip batch. It exposes
+`addLine`, `add`, `createTrail`, and `createBeam`. All use world-space width
+(`number` or `[start, end]`), RGBA or gradient color, optional `texture`,
+`blend: 'alpha' | 'additive'`, `depthTest`, and `layer`.
+
+```ts
+const line = renderer.ribbons.addLine({ points, width: 0.03, color: [0.2, 1, 0.4, 1] });
+const ribbon = renderer.ribbons.add({ points, width: [0.2, 0], color: [start, end], texture: 'slash' });
+const trail = renderer.ribbons.createTrail({ maxPoints: 64, lifetime: 0.35, minDistance: 0.05, width: [0.25, 0] });
+const beam = renderer.ribbons.createBeam({ width: 0.2, segments: 8, noise: 0.05, uvScroll: 1.5 });
+
+trail.setHead(x, y, z); // tick
+beam.set(fromX, fromY, fromZ, toX, toY, toZ); // tick
+```
+
+- `addLine`/`add` handles have `setPoints`, `setColor`, `setWidth`, `setOpacity`, `setTexture`, `setBlend`, `enabled`, `destroy`.
+- `createTrail` handles have `setHead`, `setLifetime`, `setMinDistance`, `teleport`, `setColor`, `setWidth`, `setOpacity`, `setTexture`, `setBlend`, `clear`, `enabled`.
+- `createBeam` handles have `set`, `setColor`, `setWidth`, `setNoise`, `setUvScroll`, `setNoiseSpeed`, `setNoiseFrequency`, `setOpacity`, `setTexture`, `setBlend`, `enabled`.
+- `renderer.render()` calls `ribbons.simulate(frameDelta)` and draws at `alpha`. Lines/ribbons interpolate point lists when the count is unchanged; trails interpolate the live head; beams interpolate both endpoints. Do not add points in `render`.
+- `facing` is `'camera'` (default) or `'up'`. Alpha ranges are sorted far-to-near inside the batch; additive is order-independent.
+- `layer` resolves through `renderer.layers`; each camera draws only layers in `camera.mask`.
+- Capacity options: `maxRibbons` (256), `maxTrails` (128), `maxBeams` (256), `maxRibbonVertices` (65536), `maxTrailPoints` (64), `maxTotalTrailPoints` (8192). Handles throw at capacity; vertex overflow drops strips and warns.
+- Stats: `ribbonCount`, `trailCount`, `beamCount`, `vertexUsage`, `vertexCapacity`, `stripCount`, `droppedStrips`. Events: `ribbonEvents`, `trailEvents`, `beamEvents`.
+- Textures are AssetBucket ids; missing ids use white.
+
+## WebGPU Renderer (`murow/webgpu`)
+
+`WebGPU3DRenderer` / `WebGPU2DRenderer` are manager-based (3D: instances, materials, lights, shadows, decals, particles, ribbons, models, camera; 2D: sprites, sheets, geometry, camera), with glTF + skeletal/morph animation, GPU frame interpolation, frustum and animation culling, and a full-screen effect chain (fxaa, bloom, grade, fog, motionBlur, vignette, chromatic, scanlines, posterize, custom). Materials support `standard`, `pbr` (metallic-roughness with direct lights and optional IBL), `unlit`, `emissive`, and custom `shader`. `renderer.ibl.load({ equirect })` adds CPU-prefiltered image-based lighting, and `renderer.skybox` draws the same environment as a background (`enabled`, `tint`, `resolution`; default equirect 512x256).
+
+The full guide — managers and handles, materials, lighting, shadows, decals, particles, ribbons, cameras, animation, and 2D/3D usage — is in the [renderer guide](./docs/renderer.md), with [shader authoring](./docs/shaders.md) and [performance](./docs/performance.md) alongside.
+
+**Level of detail (LOD).** Declare a chain on the prefab (`lods: [{ prefabId, distance }]`) and every `instances.add({ prefab })` inherits it; a per-instance `lod: [{ prefabId, distance }]` overrides. Levels are ordered near to far; `distance` is where a level takes over (omit on the last for the far plane). The renderer picks a level per LOD instance on the **tick** (in `storePreviousState`, before the frame's culling), from the camera distance, with a bias and hysteresis. Bias/enable are per-camera (`camera.lodBias`, `camera.lodEnabled`) falling back to `renderer.instances.lodBias` / `lodEnabled` / `lodHysteresis`; read the current level via `handle.lodLevel`. Skinned instances LOD too, but every level must share one skeleton. Multi-part / composite prefabs LOD too: each part gets its own chain built from the corresponding part of each level, recursively through nested composites, so every level must share the base's part structure (a mismatched part count throws when the level is added) and skinned levels must share the base's skeleton. Adjacent levels **geomorph on the GPU**: the vertex shader blends `position` -> the paired next level's `positionB` by a per-instance `morph` over `renderer.instances.lodFadeTicks` ticks (0 = instant hard switch; the renderer sets a default). Vertex correspondence between the two levels is the asset author's responsibility (the engine does not check it); the blend reads the same vertex index from both. Skinned instances hard-switch. Each level is a distinct model id, so a chain spends one of the `SparseBatcher`'s 64 slots per material layer (enforced by `ModelLibrary`).
+
+**Occlusion culling.** On by default when the backend provides a GPU compute port; disable or tune with `new WebGPU3DRenderer(canvas, { occlusion: { enabled, bias, interval } })` or live via `renderer.occlusion.enabled` / `renderer.occlusion.bias` (`bias` is an extra NDC depth margin, higher = less eager). The backend builds a max-depth hierarchical-Z pyramid (HZB) from the previous frame's depth, then on each frame frustum-culls per batch and rejects a batch's instances whose AABB is fully behind the pyramid. Static batches use `drawIndexedIndirect`; skinned batches collapse culled slots in the vertex shader via a per-slot visibility flag, so custom-shader models cull too. A batch's model AABB comes from the prefab's own model bounds (half-extents + center), so models whose origin is not their center still cull correctly.
+
+To ask "is this instance hidden?" from gameplay, **track** the handles: `const tracked = renderer.occlusion.track([hero, minion])` then `tracked.isOccluded(hero)` (a synchronous boolean, safe on the hot path), and `tracked.release()` when done. The renderer refreshes every live tracker automatically from `storePreviousState` (once every `interval` ticks, default 15), fire-and-forget so a tick never blocks; until the first readback resolves, handles read as visible (fail-open). The lower-level `await renderer.occlusion.isOccluded(handle)` / `await renderer.occlusion.readVisibility()` (returns `{ static, skinned }` per-slot `Uint32Array`s, `1` = drawn, `0` = occluded) do an explicit readback and force a GPU sync, so prefer `track`. Occlusion is a rendering concern (it needs the depth buffer), so it runs per frame in `render`, not in `tick`.
+
+## Common Mistakes
+
+| Wrong | Right |
+|---|---|
+| `const p = world.get(eid, Position); p.x += 10;` | `world.update(eid, Position, { x: p.x + 10 })` - `get` returns a *view*, mutation does not persist |
+| Calling `world.update(eid, C, {...})` in a prediction hot path | Use `ctx.fields(C)` and write directly to the typed arrays - ~6x faster, zero allocation, auto dirty-marks |
+| Writing to `ctx.world.fields(C)` directly in a prediction | That bypasses dirty tracking; the snapshot codec won't pick it up. Prefer `ctx.fields(C)` (auto-marks), or call `ctx.markDirty(C)` after the write |
+| Cross-entity write in a handler without `ctx.markDirty(C, targetId)` | The target entity's snapshot won't include the change. Either go through `world.update(targetId, ...)` or pair raw writes with `ctx.markDirty(C, targetId)` |
+| `Math.random()` inside `definePredictions` | Use `ctx.rng` - predictions must be deterministic across server/client |
+| `Date.now()` / `performance.now()` inside `definePredictions` | Use `ctx.tick` / `ctx.deltaTime` |
+| Writing to a local-only (non-networked) component from a prediction | Rollback can corrupt that state - predictions should only write networked components |
+| `client.use(handlers)` | Handlers are server-only by design - `defineHandlers` does not type-check on the client |
+| Forgetting `renderer.storePreviousState()` in `pre-tick` | Add `loop.events.on('pre-tick', () => renderer.storePreviousState())` - without it, motion snaps at low tick rates |
+| Iterating `world.query(...)` to find despawned entities | Use `world.getDespawned()` + `world.flushDespawned()` - `O(deaths)`, not `O(maxEntities)` |
+| Calling `handle.destroy()` then `handle.setPosition(...)` later | `destroy()` invalidates the handle - calls after are undefined |
+| A LOD level with a different part structure than the base | Multi-part LOD is matching-part: every level must have the base's part count/order (else `instances.add` throws). Levels switch without morphing |
+| `new World()` with no `components` array | All components must be registered up-front; `world.add(eid, NewComponent, ...)` will fail otherwise |
+| `defineComponent('Pos', { x: f32 })` for networked state | Networked components use the descriptor form: `defineComponent('Pos', { schema: { x: f32 }, sync: networked({...}) })` |
+| `'KeyW'` for the *letter* W key, `'W'` for shift+w | DOM `code` strings are always `KeyW`, `KeyA`, `Space`, `ShiftLeft`, `Digit1`, etc. - never the printed character |
+| Reading `input.mouse.position.y` as world Y in a 2D game | Mouse Y is screen-space (top = 0). Flip: `worldY = canvas.height - input.mouse.position.y` |
+| Calling `mouseLook.lock(canvas)` without a click handler | Pointer Lock requires a user gesture. Bind it inside `canvas.addEventListener('click', ...)` |
+| `renderer.camera.position[0] = 5` | Tuple property is a shared reference; use `renderer.camera.setPosition(5, y, z)` |
+| Treating `sprite.layer` as camera visibility | `sprite.layer` is sort order; use `renderLayer` + `camera.mask` for visibility |
+| Using render layers for authority or interest | Layers are presentation-only; use netcode interest plugins |
+| Expecting occlusion or camera effects on every view | Occlusion runs with one view; effects need a full-screen rect |
+| Calling `renderer.ribbons.simulate(...)` every frame | `render()` already calls it; only call it yourself when driving rendering manually |
+| Adding trail points or moving beam endpoints in `render` | Do it in `tick`; `render` only interpolates the live head/endpoints at `alpha` |
+| `renderer.camera.fov = Math.PI / 3` (radians) | `fov` is DEGREES in 0.1.8 (default 60): `renderer.camera.fov = 60`. Radians give a ~1° view — effectively black |
+| `import { WebGPU3DRenderer } from "https://esm.sh/murow/webgpu"` (browser) | Not a supported browser entry point. Use the documented pair: jsDelivr `+esm` for core + `murow/dist/webgpu/esm/murow.webgpu.bundle.js` for the renderer |
+| `instances.add({ prefab: 'hero' })` relying on the string id | Pass the prefab object: `instances.add({ prefab: assets.prefabs.get('hero') })` — type-safe and avoids a runtime bucket lookup |
+| Calling `prefabs.add(...)` after `bucket.load()` | All prefabs must be registered before `load()` |
+| `client.sendIntent('move', dx, dz)` (positional args) | `client.sendIntent('move', { dx, dz })` - intents are objects keyed by schema field names |
+| Calling `client.sendIntent(...)` before the server has assigned an entity | Returns `false` and emits an `'error'` event - the engine drops the call rather than running prediction against entity 0. Either listen for `'assigned'` first or check `client.assignedEntity !== null` |
+| Destructuring `{ name, args }` from the `'rpc'` event | The field is `payload`, not `args` - `({ name, payload }) => ...`. The pair is a discriminated union: narrowing on `name` types `payload` to that RPC's schema |
+| Holding the `Float32Array` returned from `mouseLook.forward` across frames | Buffer is shared and overwritten - copy values out if you need to retain them |
+| Holding a `PooledCodec.decode(buf)` result across decode calls | The pool reuses objects - copy fields you need before the next `decode()`, or call `codec.release(obj)` |
+| `generateId({ prefix: 'p_' })` (object arg) | `generateId()` - no arguments, returns a 16-char hex string |
+| `nav.findPath([sx, sy], [ex, ey])` (positional args) | `nav.findPath({ from: { x: sx, y: sy }, to: { x: ex, y: ey } })` |
+| `new NavMesh()` with no mode | `new NavMesh('grid')` or `new NavMesh('graph')` |
+| Defining a `'polygon'` obstacle with world-space points | Polygon `points` must be **local (0,0-based)**; `pos` is the world anchor |
+| Mutating `ctx.world.get(ctx.entity, C)` inside a prediction | Use `ctx.fields(C)` for hot paths, or `ctx.world.update(ctx.entity, C, { ... })` for clarity |
+| `client.use(predictions); client.use(predictions);` | Apply each prediction/handler/plugin bundle once |
+| Setting `tickRate: 60` because "more is better" | Higher tick rate = more bandwidth + CPU. 15-30 Hz is typical for multiplayer; render interpolates the rest |
+| `loop.ticker.tick * 0.08` — reading a counter off the ticker | `ticker.tick(dt)` is the advance METHOD, not a counter — `method * 0.08` is NaN and silently breaks rendering. Use the `tick` from the tick payload (`({ tick }) => ...`) or `loop.ticker.tickCount` |
+| Server tickRate != client tickRate when predictions are in use | Predictions assume both sides advance at the same `deltaTime` - match the rates |
+| Custom transport that queues internally without copying buffers in `send()` | Network layer reuses memory - your transport MUST copy if it queues |
+| Using `Math.random()` in a procgen system you also want as a replay | Seed a `SimpleRNG` instead - `new SimpleRNG(seed)` is deterministic and ~5x faster |
+| Calling `server.on('intent', handler)` to implement gameplay | That event is **observe-only** telemetry. Gameplay belongs in `defineHandlers(intents, {...})`. Both can coexist |
+| Casting `world.fields(C)` results to specific typed arrays | Don't - the return type is precisely inferred from the schema (`f32 -> Float32Array`, `u8 -> Uint8Array`, etc.). Casts only mask bugs |
+| Calling `handle.setColor(...)` to recolor a 3D instance | No such method - 3D `color` is set once at `instances.add({ color })`. To recolor, `destroy()` and re-add. (2D `SpriteHandle.setTint` IS live) |
+| Expecting HDR environment/exposure | The skybox and IBL share one LDR equirectangular environment. `renderer.skybox` draws it as a background with `enabled`/`tint`, but there is no HDR/float environment path or exposure control |
+| `instances.add({ model: ... })` | The option key is `prefab`, not `model`. Use `instances.add({ prefab: assets.prefabs.get(id) })` |
+| `renderer.models.createCube({ size: 1 })` for the player / obstacles / ground | Declare reusable models as `AssetBucket` prefabs (`assets.prefabs.get('id')`) — the `renderer.models` factories are one-off/debug conveniences: no parallel load, no typed ids, no bucket GPU sizing |
+| `.prefabs(({ bucket }) => { bucket.add(...); })` — block body doesn't return the bucket | `textures()` / `prefabs()` callbacks MUST return the bucket: expression body (`({ bucket }) => bucket.add(...)`) or explicit `return bucket.add(...)`. A block that only calls `.add(...)` returns `undefined` and registers nothing |
+| `instances.add({ tint: [r, g, b, a] })` (3D) | 3D uses `color: [r, g, b]` (3 components, set at spawn). `tint: [r, g, b, a]` is the 2D sprite option (`addSprite` / `SpriteHandle.setTint`) |
+| `window.addEventListener('keydown', ...)` while using `GameLoop` | `GameLoop` owns browser input — read `input.keys['KeyW']?.down` etc. from the tick payload. `InputManager` is only for loop-less setups |
+| `import { type Vec2 } from 'murow'` | Not exported. Use a `{ x: number; y: number }` literal (NavMesh, etc. accept it). `Vector2` exists at `murow/core/input` if you want a named type |
+| Treating `world.query(...)` as a fresh array you can keep | It's a reused, cached buffer rebuilt on any structural change. Iterate it now; re-query after spawn/despawn/add/remove. Same for `getEntities()` / `getDespawned()` |
+| Assuming `world.getDespawned()` is an `Entity[]` | It's a reused `Uint32Array` subarray - valid until `flushDespawned()`; don't retain it |
+| Defining an RPC named `__murow_ping` / `__murow_pong` | Reserved by the engine for `client.ping()` / the `'pong'` event - pick another name |
+| Calling `encodeDelta(world, tick, ids, despawns, ack)` (old 5-arg form) | The real signature needs `components` + `numMaskWords`: `encodeDelta(world, tick, ids, components, numMaskWords, despawns?, ack?)`. `decodeDelta` also needs them plus an `ensureEntity` callback |
+| Defining a peer-owned entity and an unowned NPC differently | They're the same - an unowned networked entity is just one you never `assignEntity`'d. It replicates via snapshots like any dirty entity |
+| Listening for `render` on a server loop | Server loops never emit `render` (no `alpha`). It exists only on `'client'` / `'manual-client'` loops |
+
+---
+
+## Project Structure & Build (Multiplayer)
+
+A multiplayer game is **two programs that share their game definitions.** Prediction only works if the *same* component schemas, intent schemas, and prediction functions run on both the server (authoritative) and the client (predicted). So the canonical layout is a **`shared/` module imported by both sides**:
+
+```
+my-game/
+  shared/
+    constants.ts     // TICK_RATE, WS_PATH, MOVE_SPEED, world bounds — one source of truth
+    components.ts     // defineComponent(...) for every networked + local component
+    protocol.ts       // defineProtocol({ version, intents, rpcs, messages? })
+    predictions.ts    // definePredictions(intents, {...}) — runs on BOTH sides
+    handlers.ts       // defineHandlers(intents, {...}) — server-only (imported only by server)
+    index.ts          // re-exports the above
+  server/
+    index.ts          // GameServer + BunWebSocketServerTransport, serves the client bundle
+  client/
+    index.html        // canvas + HUD
+    index.ts          // GameClient + WebGPU renderer
+  vite.config.ts      // client bundler (REQUIRED — see below)
+  package.json
+```
+
+**Why a shared module is mandatory.** `tickRate`, the component set, the intent kinds, and the prediction bodies must be byte-for-byte identical on both sides or reconciliation diverges. Put them in `shared/` and import from both `server/` and `client/`. A common touch: a tiny `Arena` helper that builds the `World` + `GameLoop` from the shared tick rate and component list, parameterised by driver type:
+
+```ts
+// shared/arena.ts
+import { GameLoop, World, type DriverType } from 'murow';
+import { Components } from './components';
+import { TICK_RATE } from './constants';
+
+export class Arena<T extends DriverType = 'client'> {
+  readonly world: World;
+  readonly loop: GameLoop<T>;
+  constructor(public readonly type: T, opts?: { maxEntities?: number }) {
+    this.world = new World({ maxEntities: opts?.maxEntities ?? 256, components: Object.values(Components) });
+    this.loop  = new GameLoop({ type, tickRate: TICK_RATE });
+  }
+}
+// server: new Arena('server-timeout')   client: new Arena('client')
+```
+
+(Components can be grouped however you like — a `namespace Components { export const Position = ... }` reads well and gives `Object.values(Components)` straight to the `World` config.)
+
+### Build tooling: no special plugin required
+
+The renderer parses shader bodies from their source (`Function.toString()`) at link time — no build plugin to install, and it works in any bundler (Vite, esbuild, Webpack, Bun, or a plain `<script type="module">` with an import map).
+
+Identifier minification is **safe**; syntax minification is **not**. A syntax minifier folds statements — `if (c) discard;` into `c && discard;`, comma sequences, ternary chains — which corrupts the parsed bodies. Keep syntax folding off for any bundle containing shader bodies:
+
+- esbuild: `minifyWhitespace: true, minifyIdentifiers: true, minifySyntax: false`
+- Vite / Webpack / terser: make sure the syntax-level pass (esbuild `minifySyntax`, terser `compress`) does not rewrite shader code. Note Vite's default `build.minify: 'esbuild'` includes it.
+
+Just `import { WebGPU3DRenderer } from 'murow/webgpu'`.
+
+The server side (`bun run server/index.ts`) never imports the renderer, so it has no WebGPU dependency at all.
+
+### One port for HTTP + WebSocket (server)
+
+`BunWebSocketServerTransport.create(port, { path, fetch })` upgrades WebSocket on `path` and serves everything else through `fetch` — so the built client bundle and the game socket share one port. The client dials `ws://${location.host}${WS_PATH}`; in dev, Vite's proxy forwards `/ws` to the Bun server so dev and prod speak the same relative URL.
+
+```ts
+// server/index.ts (shape)
+const transport = BunWebSocketServerTransport.create(PORT, {
+  path: WS_PATH,
+  async fetch(req) {
+    const url = new URL(req.url);
+    const p = url.pathname === '/' ? '/index.html' : url.pathname;
+    const file = Bun.file(`./client/dist${p}`);
+    if (await file.exists()) return new Response(file);
+    return new Response('Not Found', { status: 404 });
+  },
+});
+const server = new GameServer({ world: arena.world, loop: arena.loop, transport, protocol, snapshot: { rate: TICK_RATE } });
+server.use(predictions);
+server.on('connection', ({ peer }) => {
+  const e = arena.world.spawn();
+  arena.world.add(e, Components.Position, { x: spawnX, z: spawnZ });
+  arena.world.add(e, Components.Color, { r, g, b });    // server-authoritative spawn + color
+  server.assignEntity(peer, e);
+});
+arena.loop.start();
+```
+
+### Dev vs. build scripts (Bun-driven)
+
+```jsonc
+// package.json scripts
+{
+  "dev:client": "vite",                                   // HMR client at :5173 (proxy to server)
+  "server":     "bun run server/index.ts",                // game server at :3010
+  "build:client": "vite build",                           // -> client/dist
+  "build":      "bun run scripts/build.ts"                // vite build + `bun build server/index.ts --target=bun`, assemble dist/
+}
+```
+
+Dev loop: run `bun run server` and `bun run dev:client` in two terminals. Production: `bun run build` produces a self-contained `dist/` (`server.js` + `client/dist/`); deploy and `bun server.js` (reads `process.env.PORT`, default 3010).
+
+A complete, runnable version of all of the above — plus on-screen mobile controls (`pointerdown`/`up` buttons feeding the same movement input), a connection/player-count/ping HUD, and ping-driven interpolation tuning — is published as the `multiplayer-cube-arena` example in the source repo (https://github.com/moureau-dev/murow, under `examples/`). It is NOT part of the installed npm package, so it won't be in `node_modules`.
+
+---
+
+## Full Multiplayer Game (End to End)
+
+A complete, runnable game across all three files: `shared/` (imported by both sides), the server, and the client. Players are cubes on a grid; WASD moves them; the server is authoritative; the client predicts and interpolates. This is the whole thing — nothing is elided.
+
+### `shared/` — imported by BOTH server and client
+
+```ts
+// shared/constants.ts — single source of truth for anything both sides must agree on
+export const WS_PATH    = '/ws';
+export const TICK_RATE  = 16;     // logic ticks/sec — MUST match on both sides for prediction
+export const MOVE_SPEED = 4;      // world units/sec
+export const ARENA_HALF = 9;      // players clamped to +/- ARENA_HALF
+export const CELL_SIZE  = 1;      // grid cell / floor step
+
+// shared/components.ts
+import { defineComponent, f32, u8 } from 'murow';
+import { networked } from 'murow/netcode';
+
+export namespace Components {
+  export const Position = defineComponent('Position', {
+    schema: { x: f32, z: f32 },                              // XZ plane; Y is always 0 here
+    sync: networked({ rate: 'every-tick', interest: 'global', interp: 'lerp' }),
+  });
+  export const Color = defineComponent('Color', {
+    schema: { r: u8, g: u8, b: u8 },
+    sync: networked({ rate: 'on-change', interest: 'global', interp: 'step' }),
+  });
+}
+
+// shared/protocol.ts
+import { f32 } from 'murow';
+import { defineProtocol } from 'murow/netcode';
+
+export const protocol = defineProtocol({
+  version: 1,
+  intents: {
+    move: { dx: f32, dz: f32 },      // normalized direction in [-1, 1]
+  },
+  rpcs: {},                          // none needed: spawn flows through snapshots
+});
+export const intents = protocol.intents;
+
+// shared/predictions.ts — runs on the server (authoritative) AND the client (predicted)
+import { definePredictions } from 'murow/netcode';
+import { intents } from './protocol';
+import { Components } from './components';
+import { ARENA_HALF, MOVE_SPEED } from './constants';
+
+export const predictions = definePredictions(intents, {
+  move: ({ dx, dz }, ctx) => {
+    if (!ctx.world.has(ctx.entity, Components.Position)) return;
+    const pos = ctx.fields(Components.Position);             // RAW-speed + auto dirty-mark
+    const x = pos.x[ctx.entity] + dx * MOVE_SPEED * ctx.deltaTime;
+    const z = pos.z[ctx.entity] + dz * MOVE_SPEED * ctx.deltaTime;
+    pos.x[ctx.entity] = Math.max(-ARENA_HALF * 2, Math.min(ARENA_HALF * 2, x));
+    pos.z[ctx.entity] = Math.max(-ARENA_HALF * 2, Math.min(ARENA_HALF * 2, z));
+  },
+});
+
+// shared/arena.ts — World + GameLoop pair built from the shared schema + tick rate
+import { GameLoop, World, type DriverType } from 'murow';
+import { Components } from './components';
+import { TICK_RATE } from './constants';
+
+export class Arena<T extends DriverType = 'client'> {
+  readonly world: World;
+  readonly loop: GameLoop<T>;
+  constructor(public readonly type: T, opts?: { maxEntities?: number }) {
+    this.world = new World({ maxEntities: opts?.maxEntities ?? 256, components: Object.values(Components) });
+    this.loop  = new GameLoop({ type, tickRate: TICK_RATE });
+  }
+}
+
+// shared/index.ts
+export * from './constants';
+export * from './components';
+export * from './protocol';
+export * from './predictions';
+export * from './arena';
+```
+
+### Server — authoritative, run with `bun run server/index.ts`
+
+```ts
+import { BunWebSocketServerTransport, SimpleRNG } from 'murow';
+import { GameServer } from 'murow/netcode';
+import { TICK_RATE, WS_PATH, Arena, protocol, predictions, Components } from '../shared';
+
+const PORT  = Number(process.env.PORT) || 3010;
+const arena = new Arena('server-timeout');           // fixed-step server loop, no renderer
+
+// One Bun listener: WS upgrades on WS_PATH, everything else serves the built client bundle.
+const distRoot = './client/dist';
+const transport = BunWebSocketServerTransport.create(PORT, {
+  path: WS_PATH,
+  async fetch(req) {
+    const url = new URL(req.url);
+    const p = url.pathname === '/' ? '/index.html' : url.pathname;
+    const file = Bun.file(`${distRoot}${p}`);
+    if (await file.exists()) return new Response(file);
+    if (!p.includes('.'))                              // SPA fallback
+      return new Response(Bun.file(`${distRoot}/index.html`), { headers: { 'Content-Type': 'text/html' } });
+    return new Response('Not Found', { status: 404 });
+  },
+});
+
+const server = new GameServer({
+  world: arena.world, loop: arena.loop, transport,
+  protocol,
+  snapshot: { rate: TICK_RATE },
+});
+server.use(predictions);                              // same bundle the client uses; here it's authoritative
+
+// Deterministic spawn so reconnects don't stack on one point.
+const rng = new SimpleRNG(0xC0FFEE);
+const PALETTE: [number, number, number][] = [[78,205,196],[255,107,107],[255,211,105],[186,220,88],[165,105,189],[86,152,234]];
+
+server.on('connection', ({ peer }) => {
+  const e = arena.world.spawn();
+  arena.world.add(e, Components.Position, { x: (rng.rand() - 0.5) * 12, z: (rng.rand() - 0.5) * 12 });
+  const [r, g, b] = rng.pick(PALETTE);
+  arena.world.add(e, Components.Color, { r, g, b });
+  server.assignEntity(peer, e);                       // -> client.on('assigned', { entity: e })
+});
+
+server.on('disconnection', ({ peer }) => {
+  if (peer.entity !== -1 && arena.world.isAlive(peer.entity)) arena.world.despawn(peer.entity);
+});
+
+server.on('error', ({ error, context }) => console.error(`[server] ${context}:`, error));
+
+arena.loop.start();
+```
+
+### Client — predicts + renders, bundled with Vite (see Project Structure & Build)
+
+```ts
+import { AssetBucket, World, GameLoop, type Entity } from 'murow';
+import { BrowserWebSocketClientTransport } from 'murow/net/adapters/browser-websocket';
+import { GameClient } from 'murow/netcode';
+import { WebGPU3DRenderer, type InstanceHandle } from 'murow/webgpu';
+import { Components, protocol, predictions, TICK_RATE } from './shared';
+
+const canvas = document.getElementById('canvas') as HTMLCanvasElement;
+const assets = new AssetBucket('3d')
+  .prefabs(({ bucket }) => bucket.add({ type: 'cube', id: 'player', size: 0.9 }));
+await assets.load();
+
+const renderer = new WebGPU3DRenderer(canvas, { assets, maxInstances: 64, autoResize: true });
+await renderer.init();
+
+const world = new World({ maxEntities: 64, components: Object.values(Components) });
+const loop  = new GameLoop({ tickRate: TICK_RATE, type: 'client' });
+
+const client = new GameClient({
+  world, loop,
+  transport: new BrowserWebSocketClientTransport(`ws://${location.host}/ws`),
+  protocol,
+  strategy:  { kind: 'snapshot-interpolation', delay: 200, staleWindow: 500 },
+});
+client.use(predictions);
+
+const handles = new Map<Entity, InstanceHandle>();
+client.on('spawn',   ({ entity }) => handles.set(entity, renderer.instances.add({ prefab: assets.prefabs.get('player'), position: [0, 0.45, 0] })));
+client.on('despawn', ({ entity }) => { handles.get(entity)?.destroy(); handles.delete(entity); });
+
+// lerp in the GPU
+loop.events.on('pre-tick', () => renderer.storePreviousState());
+loop.events.on('render', ({ alpha }) => renderer.render(alpha));
+
+// keyboard -> send intent (triggers the prediction for the move intent)
+loop.events.on('tick', ({ input }) => {
+  let dx = 0, dz = 0;
+  if (input.keys['KeyW']?.down) dz -= 1;
+  if (input.keys['KeyS']?.down) dz += 1;
+  if (input.keys['KeyA']?.down) dx -= 1;
+  if (input.keys['KeyD']?.down) dx += 1;
+  if (dx || dz) {
+    const m = Math.hypot(dx, dz);
+    client.sendIntent('move', { dx: dx / m, dz: dz / m });
+  }
+});
+
+// world state -> renderer. Pre-resolve the position bundle once: the same
+// Float32Array refs live for the whole World lifetime, so no refetch.
+const positions = world.fields(Components.Position);
+loop.events.on('tick', () => {
+  for (const [e, h] of handles) {
+    if (!world.has(e, Components.Position)) continue;
+    h.setPosition(positions.x[e], 0.45, positions.z[e]);
+  }
+});
+
+loop.start();
+```
+
+That's the entire game. The `shared/` module defines components, intents, and the movement prediction once; the server applies that prediction authoritatively and ships snapshot deltas; the client runs the *same* prediction speculatively, reconciles against snapshots (rollback + replay), interpolates remote players, and renders with GPU lerp. Note what is NOT here: no manual snapshot encoding, no socket plumbing, no reconciliation code — `GameServer` / `GameClient` + the shared bundle handle all of it. The only thing the server and client implement differently is presentation (the client renders; the server doesn't) and authority (server-only spawn/assign). A fuller version — mobile controls, a HUD, ping-driven interpolation tuning, and the build scripts — is the `multiplayer-cube-arena` example in the source repo (https://github.com/moureau-dev/murow); it is not shipped inside the npm package.

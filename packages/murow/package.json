@@ -1,0 +1,174 @@
+{
+  "name": "murow",
+  "version": "0.4.1",
+  "description": "A lightweight TypeScript game engine for server-authoritative multiplayer games",
+  "types": "dist/types/index.d.ts",
+  "type": "module",
+  "sideEffects": false,
+  "scripts": {
+    "build": "npm run build:types && npm run build:js",
+    "build:js": "bun run esbuild.config.ts",
+    "build:types": "tsc --emitDeclarationOnly --project tsconfig.json",
+    "dev": "npm run build:js -- --watch",
+    "prepublishOnly": "npm run build",
+    "test": "bun test ./src"
+  },
+  "keywords": [
+    "game-engine",
+    "multiplayer",
+    "typescript",
+    "server-authoritative",
+    "networking",
+    "game-development"
+  ],
+  "author": "Luiz Felipe Moureau",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/moureau-dev/murow.git"
+  },
+  "bugs": {
+    "url": "https://github.com/moureau-dev/murow/issues"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.1.16",
+    "esbuild": "^0.19.0",
+    "typescript": "^5.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.js",
+      "default": "./dist/esm/index.js"
+    },
+    "./core": {
+      "types": "./dist/types/core/index.d.ts",
+      "import": "./dist/esm/core/index.js",
+      "require": "./dist/cjs/core/index.js",
+      "default": "./dist/esm/core/index.js"
+    },
+    "./core/*": {
+      "types": "./dist/types/core/*/index.d.ts",
+      "import": "./dist/esm/core/*/index.js",
+      "require": "./dist/cjs/core/*/index.js"
+    },
+    "./gpu": {
+      "types": "./dist/types/gpu/index.d.ts",
+      "import": "./dist/esm/gpu/index.js",
+      "require": "./dist/cjs/gpu/index.js",
+      "default": "./dist/esm/gpu/index.js"
+    },
+    "./gpu/*": {
+      "types": "./dist/types/gpu/*/index.d.ts",
+      "import": "./dist/esm/gpu/*/index.js",
+      "require": "./dist/cjs/gpu/*/index.js"
+    },
+    "./ecs": {
+      "types": "./dist/types/ecs/index.d.ts",
+      "import": "./dist/esm/ecs/index.js",
+      "require": "./dist/cjs/ecs/index.js",
+      "default": "./dist/esm/ecs/index.js"
+    },
+    "./ecs/*": {
+      "types": "./dist/types/ecs/*.d.ts",
+      "import": "./dist/esm/ecs/*.js",
+      "require": "./dist/cjs/ecs/*.js"
+    },
+    "./game": {
+      "types": "./dist/types/game/index.d.ts",
+      "import": "./dist/esm/game/index.js",
+      "require": "./dist/cjs/game/index.js",
+      "default": "./dist/esm/game/index.js"
+    },
+    "./game/*": {
+      "types": "./dist/types/game/*.d.ts",
+      "import": "./dist/esm/game/*.js",
+      "require": "./dist/cjs/game/*.js"
+    },
+    "./net": {
+      "types": "./dist/types/net/index.d.ts",
+      "import": "./dist/esm/net/index.js",
+      "require": "./dist/cjs/net/index.js",
+      "default": "./dist/esm/net/index.js"
+    },
+    "./net/wire": {
+      "types": "./dist/types/net/wire/index.d.ts",
+      "import": "./dist/esm/net/wire/index.js",
+      "require": "./dist/cjs/net/wire/index.js",
+      "default": "./dist/esm/net/wire/index.js"
+    },
+    "./net/wire/*": {
+      "types": "./dist/types/net/wire/*.d.ts",
+      "import": "./dist/esm/net/wire/*.js",
+      "require": "./dist/cjs/net/wire/*.js"
+    },
+    "./net/*": {
+      "types": "./dist/types/net/*.d.ts",
+      "import": "./dist/esm/net/*.js",
+      "require": "./dist/cjs/net/*.js"
+    },
+    "./protocol": {
+      "types": "./dist/types/protocol/index.d.ts",
+      "import": "./dist/esm/protocol/index.js",
+      "require": "./dist/cjs/protocol/index.js",
+      "default": "./dist/esm/protocol/index.js"
+    },
+    "./protocol/*": {
+      "types": "./dist/types/protocol/*.d.ts",
+      "import": "./dist/esm/protocol/*.js",
+      "require": "./dist/cjs/protocol/*.js"
+    },
+    "./renderer": {
+      "types": "./dist/types/renderer/index.d.ts",
+      "import": "./dist/esm/renderer/index.js",
+      "require": "./dist/cjs/renderer/index.js",
+      "default": "./dist/esm/renderer/index.js"
+    },
+    "./renderer/*": {
+      "types": "./dist/types/renderer/*.d.ts",
+      "import": "./dist/esm/renderer/*.js",
+      "require": "./dist/cjs/renderer/*.js"
+    },
+    "./dom": {
+      "types": "./dist/types/dom/index.d.ts",
+      "import": "./dist/esm/dom/index.js",
+      "require": "./dist/cjs/dom/index.js",
+      "default": "./dist/esm/dom/index.js"
+    },
+    "./dom/*": {
+      "types": "./dist/types/dom/*.d.ts",
+      "import": "./dist/esm/dom/*.js",
+      "require": "./dist/cjs/dom/*.js"
+    },
+    "./webgpu": {
+      "types": "./dist/webgpu/types/index.d.ts",
+      "import": "./dist/webgpu/esm/index.js",
+      "require": "./dist/webgpu/cjs/index.js"
+    },
+    "./netcode": {
+      "types": "./dist/netcode/types/index.d.ts",
+      "import": "./dist/netcode/esm/index.js",
+      "require": "./dist/netcode/cjs/index.js"
+    },
+    "./renderer/managers": {
+      "types": "./dist/types/renderer/managers/index.d.ts",
+      "import": "./dist/esm/renderer/managers/index.js",
+      "require": "./dist/cjs/renderer/managers/index.js",
+      "default": "./dist/esm/renderer/managers/index.js"
+    },
+    "./renderer/managers/runtime": {
+      "types": "./dist/types/renderer/managers/runtime/index.d.ts",
+      "import": "./dist/esm/renderer/managers/runtime/index.js",
+      "default": "./dist/esm/renderer/managers/runtime/index.js"
+    },
+    "./renderer/managers/runtime/*": {
+      "types": "./dist/types/renderer/managers/runtime/*.d.ts",
+      "import": "./dist/esm/renderer/managers/runtime/*.js",
+      "default": "./dist/esm/renderer/managers/runtime/*.js"
+    }
+  },
+  "files": [
+    "dist"
+  ]
+}
